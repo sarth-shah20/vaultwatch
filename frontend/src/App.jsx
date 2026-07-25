@@ -1,22 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getHealth, getIncidents, getProviders } from "./lib/api.js";
-import {
-  CORRELATION_WINDOW_MIN,
-  incidentTime,
-  isCorroborated,
-} from "./lib/model.js";
-import ConvergenceTimeline from "./components/ConvergenceTimeline.jsx";
-import DomainView from "./components/DomainView.jsx";
-import IncidentDetail from "./components/IncidentDetail.jsx";
-import IncidentLedger from "./components/IncidentLedger.jsx";
+import { getCases, getHealth, getProviders } from "./lib/api.js";
+import CaseDetail from "./components/CaseDetail.jsx";
 import InjectPanel from "./components/InjectPanel.jsx";
+import ProblemPanel from "./components/ProblemPanel.jsx";
 import QuantumView from "./components/QuantumView.jsx";
-import { ErrorNote, Eyebrow, SectionHead, Skeleton } from "./components/primitives.jsx";
+import { ErrorNote, Skeleton } from "./components/primitives.jsx";
 
 const VIEWS = [
-  { id: "convergence", label: "Convergence" },
-  { id: "ps1", label: "PS1 · Behavioural" },
-  { id: "ps2", label: "PS2 · Transaction" },
+  { id: "cases", label: "Cases" },
   { id: "quantum", label: "Quantum" },
 ];
 
@@ -27,17 +18,15 @@ function Mark({ onClick }) {
       title="Back to home"
       className="focusable flex items-center gap-3 rounded-sm transition-opacity hover:opacity-80"
     >
-      {/* Two lanes meeting at a point — the product, as a glyph. */}
+      {/* Two independent lanes — PS1 and PS2, side by side, never merging. */}
       <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden className="shrink-0">
-        <path d="M3 5 L13 13" stroke="#E8A33D" strokeWidth="1.75" strokeLinecap="round" />
-        <path d="M3 21 L13 13" stroke="#3DC5E8" strokeWidth="1.75" strokeLinecap="round" />
-        <path d="M13 13 L23 13" stroke="#E5484D" strokeWidth="1.75" strokeLinecap="round" />
-        <circle cx="13" cy="13" r="2.6" fill="#E5484D" />
+        <path d="M3 8 L23 8" stroke="#E8A33D" strokeWidth="1.75" strokeLinecap="round" />
+        <path d="M3 18 L23 18" stroke="#3DC5E8" strokeWidth="1.75" strokeLinecap="round" />
       </svg>
       <div className="text-left leading-none">
         <div className="text-[17px] font-semibold tracking-tight text-chalk">VaultWatch</div>
         <div className="mt-1 text-micro uppercase tracking-[0.18em] text-chalk-faint">
-          Cross-domain correlation
+          Insider-threat + fraud detection
         </div>
       </div>
     </button>
@@ -58,83 +47,22 @@ function Health({ health, providers }) {
       <span className="inline-flex items-center gap-2 rounded-sm border border-ink-700 bg-ink-850 px-2.5 py-1">
         <span className={`h-1.5 w-1.5 rounded-full ${ok ? "animate-breathe bg-good" : "bg-alert"}`} />
         <span className="font-mono text-micro uppercase tracking-wider text-chalk-dim">
-          {ok ? `live · ${health.incidents} incidents` : "api down"}
+          {ok ? `live · ${health.cases} cases` : "api down"}
         </span>
       </span>
     </div>
   );
 }
 
-/** The thesis, stated once, in the one place a judge will read it. */
-function Thesis({ stats }) {
-  return (
-    <div className="grid gap-6 border-b rule pb-6 lg:grid-cols-[1fr_auto]">
-      <div className="max-w-3xl">
-        <h1 className="text-[28px] font-semibold leading-[1.25] tracking-tight text-chalk">
-          A behavioural red flag is weak. A suspicious transaction is weak.
-          <span className="text-chalk-dim"> The same person tripping both, inside {CORRELATION_WINDOW_MIN} minutes, is not.</span>
-        </h1>
-        <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-chalk-dim">
-          Banks run insider-threat and fraud detection in systems that never talk. An attacker
-          who stays just under each threshold slips past both. VaultWatch joins the two on a
-          shared identity and a shared clock — and only lets corroborated evidence reach the
-          harshest response.
-        </p>
-      </div>
-      <div className="flex gap-8 lg:justify-end">
-        {[
-          { label: "Incidents", value: stats.total, hex: "#E7ECF3" },
-          { label: "Corroborated", value: stats.corroborated, hex: "#E5484D" },
-          { label: "Lone signals", value: stats.lone, hex: "#95A2B3" },
-        ].map((s) => (
-          <div key={s.label}>
-            <Eyebrow>{s.label}</Eyebrow>
-            <div className="tnum mt-1 font-mono text-[30px] leading-none" style={{ color: s.hex }}>
-              {s.value}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function Legend() {
-  const items = [
-    { c: "#E8A33D", t: "PS1 behavioural signal" },
-    { c: "#3DC5E8", t: "PS2 transaction signal" },
-    { c: "#E5484D", t: "Converged — both domains, one window", d: true },
-    { c: "#3A4757", t: "Lone signal — never reaches the axis", ring: true },
-  ];
-  return (
-    <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-      {items.map((i) => (
-        <span key={i.t} className="inline-flex items-center gap-2 text-[13.5px] text-chalk-dim">
-          {i.d ? (
-            <span className="h-2.5 w-2.5 rotate-45" style={{ background: i.c }} />
-          ) : i.ring ? (
-            <span className="h-2.5 w-2.5 rounded-full border" style={{ borderColor: i.c }} />
-          ) : (
-            <span className="h-2 w-2 rounded-full" style={{ background: i.c }} />
-          )}
-          {i.t}
-        </span>
-      ))}
-    </div>
-  );
-}
-
 export default function App() {
-  const [state, setState] = useState({ phase: "loading", incidents: [], health: null, providers: null });
+  const [state, setState] = useState({ phase: "loading", ps1: [], ps2: [], health: null, providers: null });
   const [view, setView] = useState(() => {
     const v = new URLSearchParams(window.location.search).get("view");
-    return VIEWS.some((x) => x.id === v) ? v : "convergence";
+    return VIEWS.some((x) => x.id === v) ? v : "cases";
   });
-  // Deep-linkable so an analyst can paste a specific case to a colleague.
   const [selectedId, setSelectedId] = useState(
-    () => new URLSearchParams(window.location.search).get("incident") || null
+    () => new URLSearchParams(window.location.search).get("case") || null
   );
-  // ?inject=1 opens the panel straight away — handy when setting up a demo.
   const [showInject, setShowInject] = useState(
     () => new URLSearchParams(window.location.search).get("inject") === "1"
   );
@@ -144,14 +72,15 @@ export default function App() {
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setState((s) => ({ ...s, phase: "loading" }));
     try {
-      const [health, listing, providers] = await Promise.all([
+      const [health, ps1Listing, ps2Listing, providers] = await Promise.all([
         getHealth(),
-        getIncidents(),
+        getCases("ps1_behavioral"),
+        getCases("ps2_transaction"),
         getProviders().catch(() => null),
       ]);
-      setState({ phase: "ready", incidents: listing.incidents || [], health, providers });
+      setState({ phase: "ready", ps1: ps1Listing.cases || [], ps2: ps2Listing.cases || [], health, providers });
     } catch (error) {
-      setState({ phase: "error", incidents: [], health: null, providers: null, error });
+      setState({ phase: "error", ps1: [], ps2: [], health: null, providers: null, error });
     }
   }, []);
 
@@ -159,46 +88,35 @@ export default function App() {
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    if (selectedId) url.searchParams.set("incident", selectedId);
-    else url.searchParams.delete("incident");
-    if (view !== "convergence") url.searchParams.set("view", view);
+    if (selectedId) url.searchParams.set("case", selectedId);
+    else url.searchParams.delete("case");
+    if (view !== "cases") url.searchParams.set("view", view);
     else url.searchParams.delete("view");
     window.history.replaceState({}, "", url);
   }, [selectedId, view]);
 
-  const stats = useMemo(() => {
-    const total = state.incidents.length;
-    const corroborated = state.incidents.filter(isCorroborated).length;
-    return { total, corroborated, lone: total - corroborated };
-  }, [state.incidents]);
-
-  // Untimed incidents sort last — they have no place on the clock.
-  const ordered = useMemo(
-    () =>
-      [...state.incidents].sort((a, b) => {
-        const ta = incidentTime(a);
-        const tb = incidentTime(b);
-        if (!ta && !tb) return 0;
-        if (!ta) return 1;
-        if (!tb) return -1;
-        return tb - ta;
-      }),
-    [state.incidents]
+  const selected = useMemo(
+    () => [...state.ps1, ...state.ps2].find((c) => c.case_id === selectedId) || null,
+    [state.ps1, state.ps2, selectedId]
   );
 
-  const selected = state.incidents.find((i) => i.incident_id === selectedId) || null;
+  const goHome = useCallback(() => {
+    setSelectedId(null);
+    setView("cases");
+    setShowInject(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
 
   const applyUpdate = (updated) =>
     setState((s) => ({
       ...s,
-      incidents: s.incidents.map((i) => (i.incident_id === updated.incident_id ? { ...i, ...updated } : i)),
+      ps1: s.ps1.map((c) => (c.case_id === updated.case_id ? { ...c, ...updated } : c)),
+      ps2: s.ps2.map((c) => (c.case_id === updated.case_id ? { ...c, ...updated } : c)),
     }));
 
-  const goHome = useCallback(() => {
-    setSelectedId(null);
-    setView("convergence");
-    setShowInject(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  const selectAndScroll = useCallback((id) => {
+    setSelectedId(id);
+    if (id) setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
   }, []);
 
   // After a live injection, reload and flag whatever changed so it visibly lands.
@@ -207,7 +125,7 @@ export default function App() {
     if (affected?.length) {
       setRecentIds(new Set(affected));
       setSelectedId(affected[0]);
-      setView("convergence");
+      setView("cases");
       setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 120);
       setTimeout(() => setRecentIds(new Set()), 6000);
     }
@@ -261,26 +179,14 @@ export default function App() {
             <InjectPanel onIngested={handleIngested} onClose={() => setShowInject(false)} />
           )}
 
-          {view === "convergence" && (
+          {view === "cases" && (
             <>
-              <Thesis stats={stats} />
-
-              <section>
-                <SectionHead
-                  title="Convergence timeline"
-                  caption="Every signal sits on its domain's lane. A signal only drops onto the decision axis when the other domain also fired for that same entity inside the correlation window — otherwise it stays on its lane, hollow, and capped."
-                  right={<span className="hidden font-mono text-micro text-chalk-faint xl:inline">click a node to open it</span>}
-                />
-                <ConvergenceTimeline
-                  incidents={state.incidents}
-                  selectedId={selectedId}
-                  onSelect={setSelectedId}
-                  recentIds={recentIds}
-                />
-                <div className="mt-3 border-t rule pt-3">
-                  <Legend />
-                </div>
-              </section>
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-chalk sm:text-[30px]">
+                  Two problem statements. Two engines.
+                </h1>
+                <span className="text-[15px] text-chalk-faint">Insider behaviour and transaction fraud, each scored live — no cross-domain correlation.</span>
+              </div>
 
               {selected && (
                 <section ref={detailRef}>
@@ -288,50 +194,29 @@ export default function App() {
                     onClick={() => setSelectedId(null)}
                     className="focusable mb-2 inline-flex items-center gap-1.5 text-[13.5px] text-chalk-faint transition-colors hover:text-chalk"
                   >
-                    <span aria-hidden>←</span> Back to timeline
+                    <span aria-hidden>←</span> Close case
                   </button>
                   <div className="panel p-5">
-                    <IncidentDetail
-                      incident={selected}
-                      onUpdated={applyUpdate}
-                      onClose={() => setSelectedId(null)}
-                    />
+                    <CaseDetail case={selected} onUpdated={applyUpdate} onClose={() => setSelectedId(null)} />
                   </div>
                 </section>
               )}
 
-              <section>
-                <SectionHead
-                  title="Incident ledger"
-                  caption="Every correlated case, newest first. Gap is the measured distance between the two domains' evidence."
-                />
-                <IncidentLedger
-                  incidents={ordered}
-                  selectedId={selectedId}
-                  onSelect={(id) => {
-                    setSelectedId(id);
-                    if (id) setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
-                  }}
-                  recentIds={recentIds}
-                />
-              </section>
+              <ProblemPanel
+                domain="ps1_behavioral"
+                title="Privileged access & insider behaviour"
+                sub="Isolation-Forest anomaly scoring over per-user activity windows (CERT)."
+                cases={state.ps1}
+                onSelect={selectAndScroll}
+              />
+              <ProblemPanel
+                domain="ps2_transaction"
+                title="Transaction fraud & telemetry"
+                sub="Gradient-boosted fraud scoring with SHAP drivers over transactions (PaySim)."
+                cases={state.ps2}
+                onSelect={selectAndScroll}
+              />
             </>
-          )}
-
-          {view === "ps1" && (
-            <DomainView
-              domain="ps1_behavioral"
-              incidents={state.incidents}
-              onSelect={(id) => { setSelectedId(id); setView("convergence"); }}
-            />
-          )}
-
-          {view === "ps2" && (
-            <DomainView
-              domain="ps2_transaction"
-              incidents={state.incidents}
-              onSelect={(id) => { setSelectedId(id); setView("convergence"); }}
-            />
           )}
 
           {view === "quantum" && <QuantumView />}
@@ -339,10 +224,10 @@ export default function App() {
       )}
 
       <footer className="mt-auto border-t rule pt-4 text-[13px] leading-relaxed text-chalk-faint">
-        Live boundary: models run in-process on ingest, correlation and decisioning are live.
-        Raw log → feature engineering remains an offline batch stage. Cross-dataset identity
-        and clock alignment between CERT and PaySim are labelled synthetic demo constructs —
-        the correlation mechanism is real, the specific links are constructed.
+        Live boundary: models run in-process on ingest and score each event live. Raw log →
+        feature engineering remains an offline batch stage. PS1 uses the CERT insider-threat
+        dataset; PS2 uses the PaySim transaction dataset. PS1 and PS2 are independent
+        systems — there is no cross-domain correlation.
       </footer>
     </div>
   );

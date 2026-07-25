@@ -5,14 +5,14 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from backend.app.core.incident_store import IncidentStore
+from backend.app.core.case_store import CaseStore
 from backend.app.main import create_app
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def _client() -> TestClient:
-    app = create_app(store=IncidentStore(":memory:"), seed=False, root=str(ROOT))
+    app = create_app(case_store=CaseStore(":memory:"), seed=False, root=str(ROOT))
     return TestClient(app)
 
 

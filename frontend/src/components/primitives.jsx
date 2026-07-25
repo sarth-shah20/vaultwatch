@@ -32,31 +32,6 @@ export function DecisionChip({ decision, size = "sm" }) {
   );
 }
 
-/** Corroboration is a count of agreeing domains — never a probability. */
-export function CorroborationMark({ level, domains = [] }) {
-  const high = level === "high";
-  return (
-    <span className="inline-flex items-center gap-1.5" title={high ? "Two independent domains agreed inside the window" : "Only one domain fired"}>
-      <span className="flex items-center gap-0.5">
-        {["ps1_behavioral", "ps2_transaction"].map((k) => {
-          const on = domains.includes(k);
-          const d = domainOf(k);
-          return (
-            <span
-              key={k}
-              className="h-2.5 w-1 rounded-[1px] transition-colors"
-              style={{ background: on ? d.hex : "#1E2833" }}
-            />
-          );
-        })}
-      </span>
-      <span className={`font-mono text-micro uppercase tracking-[0.12em] ${high ? "text-chalk" : "text-chalk-faint"}`}>
-        {high ? "corroborated" : "lone"}
-      </span>
-    </span>
-  );
-}
-
 /** Score rendered as a precise numeral plus a hairline meter. */
 export function ScoreMeter({ value, hex = "#E7ECF3", width = 44 }) {
   return (

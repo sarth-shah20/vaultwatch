@@ -1,4 +1,4 @@
-"""Serialize the shared dataclasses (UnifiedIncident, RiskAssessment) to
+"""Serialize the shared dataclasses (Case, RiskAssessment) to
 JSON-able dicts — enums -> their value, datetimes -> ISO strings."""
 from __future__ import annotations
 

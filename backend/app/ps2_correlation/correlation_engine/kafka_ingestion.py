@@ -1,4 +1,4 @@
-"""Optional Kafka adapter for ``AssessmentIngestionService``.
+"""Optional Kafka adapter for ``CaseIngestionService``.
 
 No broker is required for local tests. kafka-python is imported only when this
 adapter is constructed without injected test doubles.
@@ -11,7 +11,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from backend.app.core.assessment_ingestion import AssessmentBatchEnvelope, AssessmentIngestionService
+from backend.app.core.case_ingestion import AssessmentBatchEnvelope, CaseIngestionService
 
 TOPIC = "vaultwatch.risk-assessments.v1"
 GROUP_ID = "vaultwatch-correlation-v1"
@@ -67,7 +67,7 @@ class KafkaAssessmentConsumer:
     can race group assignment and make records appear missing.
     """
 
-    def __init__(self, service: AssessmentIngestionService, config: KafkaIngestionConfig | None = None,
+    def __init__(self, service: CaseIngestionService, config: KafkaIngestionConfig | None = None,
                  consumer: Any | None = None, producer: Any | None = None) -> None:
         self.service = service
         self.config = config or KafkaIngestionConfig.from_env()
@@ -100,7 +100,7 @@ class KafkaAssessmentConsumer:
         except (json.JSONDecodeError, ValueError) as exc:
             self._send_dlq(_best_effort_payload(message.value), str(exc), None)
             self.consumer.commit()
-            return {"accepted": [], "duplicate": [], "rejected": [{"errors": [{"msg": str(exc)}]}], "affected_incident_ids": []}
+            return {"accepted": [], "duplicate": [], "rejected": [{"errors": [{"msg": str(exc)}]}], "affected_case_ids": []}
 
     def _send_dlq(self, payload: Any, error: str, details: dict[str, Any] | None) -> None:
         future = self.producer.send(self.config.dlq_topic, {"error": error, "payload": payload, "details": details})

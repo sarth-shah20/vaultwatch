@@ -1,4 +1,4 @@
-"""Live behavioral scoring endpoint + end-to-end cross-domain correlation.
+"""Live behavioral scoring endpoint (PS1) — independent of PS2.
 
 Builds a tiny CERT IsolationForest bundle in-fixture (the real joblib artifact is
 gitignored), so the endpoint scores a prepared window in-process.
@@ -17,9 +17,8 @@ from sklearn.ensemble import IsolationForest
 from sklearn.feature_selection import VarianceThreshold
 from sklearn.preprocessing import RobustScaler
 
-from backend.app.core.incident_store import IncidentStore
+from backend.app.core.case_store import CaseStore
 from backend.app.main import create_app
-from backend.app.ps2_correlation.correlation_engine import TemporalCorrelationStore
 from backend.app.ps2_correlation.fraud_detection import FraudScorer
 from ml.models.cert_behavioral_scorer import CertBehavioralScorer
 from ml.models.train_cert_behavioral_model import anomaly_scores
@@ -75,10 +74,7 @@ def _fraud_scorer(tmp_path) -> FraudScorer:
 
 
 def _client(cert=None, fraud=None) -> TestClient:
-    app = create_app(
-        store=IncidentStore(":memory:"), temporal_store=TemporalCorrelationStore(":memory:"),
-        seed=False, ingestion_api_key=KEY, cert_scorer=cert, fraud_scorer=fraud,
-    )
+    app = create_app(case_store=CaseStore(":memory:"), seed=False, ingestion_api_key=KEY, cert_scorer=cert, fraud_scorer=fraud)
     return TestClient(app)
 
 
@@ -98,7 +94,7 @@ def _post_behavioral(client, body):
     return client.post("/ingest/behavioral", headers={"X-Ingestion-API-Key": KEY}, json=body)
 
 
-def test_anomalous_window_alerts_and_creates_incident(cert_scorer) -> None:
+def test_anomalous_window_alerts_and_creates_case(cert_scorer) -> None:
     client = _client(cert=cert_scorer)
     body = _window("E027", 0, logon_count_user_robust_z=30.0, file_copy_count_role_robust_z=28.0, off_hours_activity=25.0)
     result = _post_behavioral(client, body).json()
@@ -106,18 +102,20 @@ def test_anomalous_window_alerts_and_creates_incident(cert_scorer) -> None:
     assert result["domain"] == "ps1_behavioral"
     assert result["entity_id"] == "E027"
     assert result["accepted"] == [result["assessment_id"]]
-    assert client.get("/incidents").json()["count"] == 1
+    assert client.get("/cases").json()["count"] == 1
 
 
 def test_normal_window_below_threshold_does_not_alert(cert_scorer) -> None:
     client = _client(cert=cert_scorer)
     result = _post_behavioral(client, _window("E027", 0)).json()
     assert result["alerted"] is False
-    assert client.get("/incidents").json()["count"] == 0
+    assert client.get("/cases").json()["count"] == 0
 
 
-def test_end_to_end_cross_domain_corroboration_revokes(cert_scorer, tmp_path) -> None:
-    """The money demo: behavioral + transaction for one entity in-window -> revoke."""
+def test_behavioral_and_transaction_produce_independent_cases(cert_scorer, tmp_path) -> None:
+    """PS1 and PS2 are separate problem statements: one entity tripping both
+    detectors produces two independent cases, each with its own decision —
+    never one fused case."""
     client = _client(cert=cert_scorer, fraud=_fraud_scorer(tmp_path))
 
     behavioral = _post_behavioral(client, _window(
@@ -133,8 +131,12 @@ def test_end_to_end_cross_domain_corroboration_revokes(cert_scorer, tmp_path) ->
     ).json()
     assert transaction["scored"] is True
 
-    incident_id = transaction["affected_incident_ids"][0]
-    incident = client.get(f"/incidents/{incident_id}").json()
-    assert incident["confidence"] == "high"
-    assert incident["access_decision"] == "revoke"
-    assert incident["contributing_domains"] == ["ps1_behavioral", "ps2_transaction"]
+    ps1_case_id = behavioral["affected_case_ids"][0]
+    ps2_case_id = transaction["affected_case_ids"][0]
+    assert ps1_case_id != ps2_case_id
+
+    ps1_case = client.get(f"/cases/{ps1_case_id}").json()
+    ps2_case = client.get(f"/cases/{ps2_case_id}").json()
+    assert ps1_case["domain"] == "ps1_behavioral"
+    assert ps2_case["domain"] == "ps2_transaction"
+    assert client.get("/cases").json()["count"] == 2

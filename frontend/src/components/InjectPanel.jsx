@@ -6,8 +6,8 @@ const KEY_STORE = "vw_ingest_key";
 
 /**
  * Live injection: posts an *unscored* input and the server runs the model
- * in-process, then re-correlates. Two steps, on purpose — the first signal
- * lands alone and is capped; the second corroborates it and unlocks revoke.
+ * in-process, live, producing an independent case for that domain — PS1 and
+ * PS2 each decide on their own score, with no cross-domain correlation.
  */
 export default function InjectPanel({ onIngested, onClose }) {
   const [apiKey, setApiKey] = useState(() => sessionStorage.getItem(KEY_STORE) || import.meta.env.VITE_INGESTION_KEY || "");
@@ -39,10 +39,10 @@ export default function InjectPanel({ onIngested, onClose }) {
         ok: true,
         kind,
         text: fired
-          ? `scored ${Number(res.score).toFixed(4)} → ${res.entity_id} · ${res.affected_incident_ids?.length || 0} incident(s) updated`
+          ? `scored ${Number(res.score).toFixed(4)} → ${res.entity_id} · ${res.affected_case_ids?.length || 0} case(s) updated`
           : `no alert — ${res.reason || "below threshold"}`,
       });
-      onIngested?.(res.affected_incident_ids || []);
+      onIngested?.(res.affected_case_ids || []);
     } catch (e) {
       push({ ok: false, kind, text: e.message });
     } finally {
@@ -57,15 +57,15 @@ export default function InjectPanel({ onIngested, onClose }) {
       n: 1,
       title: "Behavioural window",
       body: "A real prepared CERT user-hour window. The server runs the Isolation Forest on it now — nothing is pre-scored.",
-      expect: "Lands alone → capped at step-up.",
+      expect: "Scored live → its own PS1 case, its own decision.",
     },
     {
       kind: "transaction",
       domain: "ps2_transaction",
       n: 2,
       title: "Transaction row",
-      body: "A transaction for the same entity, inside the 120-minute window. The fraud model scores it live, with SHAP reasons.",
-      expect: "Corroborates → unlocks revoke.",
+      body: "A transaction feature row. The fraud model scores it live, with SHAP reasons.",
+      expect: "Scored live → its own PS2 case, its own decision.",
     },
   ];
 
@@ -76,7 +76,7 @@ export default function InjectPanel({ onIngested, onClose }) {
           <h3 className="text-[17px] font-semibold tracking-tight text-chalk">Inject a live signal</h3>
           <p className="mt-1 max-w-xl text-[14.5px] leading-relaxed text-chalk-dim">
             Watch detection happen rather than reading a stored result. The server scores each
-            payload in-process, re-runs correlation, and the timeline updates.
+            payload in-process and the case list updates — PS1 and PS2 independently.
           </p>
         </div>
         {onClose && (

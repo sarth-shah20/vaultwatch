@@ -1,4 +1,4 @@
-"""Alert lifecycle for UnifiedIncidents (FEATURES.md PS2 item 7).
+"""Alert lifecycle for Cases (FEATURES.md PS2 item 7).
 
 A validated state machine over the shared IncidentStatus states:
     new -> escalated -> acknowledged -> dismissed

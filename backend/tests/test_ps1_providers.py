@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app.core.incident_store import IncidentStore
+from backend.app.core.case_ingestion import build_case
+from backend.app.core.case_store import CaseStore
 from backend.app.main import create_app
 from backend.app.ps1_insider_threat.providers import PS1ProviderConfig, load_parallel_providers
-from backend.app.ps2_correlation.correlation_engine import TemporalCorrelationStore
 from backend.app.shared.entities import Reason, RiskAssessment
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,22 +38,20 @@ def test_provider_config_rejects_invalid_or_same_shadow(monkeypatch) -> None:
         PS1ProviderConfig.from_env()
 
 
-def test_same_domain_primary_and_shadow_do_not_corroborate() -> None:
-    from backend.app.ps2_correlation.correlation_engine import TemporalCorrelationStore
+def test_primary_and_shadow_each_become_their_own_case() -> None:
+    """Parallel cutover: primary (cert) and shadow (dtaa) assessments for the
+    same entity never fuse — each is its own independent PS1 case."""
     now = datetime(2031, 1, 1, tzinfo=timezone.utc)
-    store = TemporalCorrelationStore()
     dtaa = RiskAssessment("CERT:USER", .9, [Reason("dtaa", "ps1_behavioral", .9)], assessment_id="dtaa", domain="ps1_behavioral", event_time=now)
     cert = RiskAssessment("CERT:USER", .95, [Reason("cert", "ps1_behavioral", .95)], assessment_id="cert", domain="ps1_behavioral", event_time=now + timedelta(minutes=1))
-    store.ingest(dtaa)
-    _, incidents = store.ingest(cert)
-    assert incidents[0].confidence == "low"
-    assert incidents[0].contributing_domains == ["ps1_behavioral"]
-    assert [item.assessment_id for item in incidents[0].contributing_assessments] == ["cert"]
+    dtaa_case, cert_case = build_case(dtaa), build_case(cert)
+    assert dtaa_case.case_id != cert_case.case_id
+    assert dtaa_case.domain == cert_case.domain == "ps1_behavioral"
 
 
 def test_provider_endpoint_exposes_resolved_cutover_policy(monkeypatch) -> None:
     monkeypatch.setenv("PS1_PRIMARY_PROVIDER", "cert")
     monkeypatch.setenv("PS1_SHADOW_PROVIDER", "dtaa")
-    app = create_app(store=IncidentStore(":memory:"), temporal_store=TemporalCorrelationStore(), seed=False)
+    app = create_app(case_store=CaseStore(":memory:"), seed=False)
     payload = TestClient(app).get("/providers").json()
     assert payload == {"primary": "cert", "shadow": "dtaa", "domain": "ps1_behavioral", "shadow_counts_as_corroboration": False}

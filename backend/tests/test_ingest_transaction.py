@@ -9,9 +9,8 @@ import pytest
 import xgboost as xgb
 from fastapi.testclient import TestClient
 
-from backend.app.core.incident_store import IncidentStore
+from backend.app.core.case_store import CaseStore
 from backend.app.main import create_app
-from backend.app.ps2_correlation.correlation_engine import TemporalCorrelationStore
 from backend.app.ps2_correlation.fraud_detection import FraudScorer
 from ml.models.train_fraud_model import FEATURE_COLUMNS
 
@@ -36,10 +35,7 @@ def fraud_scorer(tmp_path) -> FraudScorer:
 
 
 def _client(scorer: FraudScorer, key: str | None = KEY) -> TestClient:
-    app = create_app(
-        store=IncidentStore(":memory:"), temporal_store=TemporalCorrelationStore(":memory:"),
-        seed=False, ingestion_api_key=key, fraud_scorer=scorer,
-    )
+    app = create_app(case_store=CaseStore(":memory:"), seed=False, ingestion_api_key=key, fraud_scorer=scorer)
     return TestClient(app)
 
 
@@ -54,7 +50,7 @@ def _post(client: TestClient, body: dict, key: str = KEY):
     return client.post("/ingest/transaction", headers={"X-Ingestion-API-Key": key}, json=body)
 
 
-def test_eligible_transfer_is_scored_and_creates_incident(fraud_scorer) -> None:
+def test_eligible_transfer_is_scored_and_creates_case(fraud_scorer) -> None:
     client = _client(fraud_scorer)
     body = {
         "type": "TRANSFER", "entity_id": "E027", "step": 5,
@@ -66,9 +62,9 @@ def test_eligible_transfer_is_scored_and_creates_incident(fraud_scorer) -> None:
     assert result["entity_id"] == "E027"
     assert result["domain"] == "ps2_transaction"
     assert result["accepted"] == [result["assessment_id"]]
-    assert result["affected_incident_ids"]
-    incidents = client.get("/incidents").json()["incidents"]
-    assert any(inc["entity_id"] == "E027" for inc in incidents)
+    assert result["affected_case_ids"]
+    cases = client.get("/cases").json()["cases"]
+    assert any(c["entity_id"] == "E027" for c in cases)
 
 
 def test_ineligible_type_is_not_scored(fraud_scorer) -> None:
@@ -76,7 +72,7 @@ def test_ineligible_type_is_not_scored(fraud_scorer) -> None:
     body = {"type": "PAYMENT", "entity_id": "E010", "features": _features(type_TRANSFER=0.0)}
     result = _post(client, body).json()
     assert result["scored"] is False
-    assert client.get("/incidents").json()["count"] == 0
+    assert client.get("/cases").json()["count"] == 0
 
 
 def test_wrong_key_is_rejected(fraud_scorer) -> None:

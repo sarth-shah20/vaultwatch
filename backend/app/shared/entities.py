@@ -94,19 +94,19 @@ class IncidentStatus(str, Enum):
 
 
 @dataclass
-class UnifiedIncident:
-    """The PS1 + PS2 bridge object — a single correlated, explained, risk-scored
-    case that may combine a privileged-access signal with a transaction/telemetry
-    signal. See docs/ARCHITECTURE.md 'The bridge' section.
+class Case:
+    """One domain's own detection, standing alone.
+
+    PS1 and PS2 are separate problem statements with separate deliverables —
+    no cross-domain fusion. A case wraps the single scored ``RiskAssessment``
+    that produced it plus the access-control decision derived from that
+    domain's own score (CLAUDE.md principle #4: a decision, not a bare score).
     """
-    incident_id: str
+    case_id: str
     entity_id: str
-    combined_score: float
-    contributing_assessments: list[RiskAssessment] = field(default_factory=list)
+    domain: str                  # "ps1_behavioral" | "ps2_transaction"
+    score: float
+    assessment: RiskAssessment
+    access_decision: AccessDecision
     status: IncidentStatus = IncidentStatus.NEW
-    access_decision: AccessDecision | None = None
-    # Correlation confidence: "high" when >=2 independent domains corroborate,
-    # else "low" (a lone signal). Set by the correlation engine (Step 6).
-    confidence: str | None = None
-    contributing_domains: list[str] = field(default_factory=list)
     created_at: datetime = field(default_factory=datetime.utcnow)

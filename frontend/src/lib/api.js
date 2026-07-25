@@ -19,13 +19,14 @@ async function post(path, body, key) {
 }
 
 export const getHealth = () => get("/health");
-export const getIncidents = () => get("/incidents");
+export const getCases = (domain) => get(domain ? `/cases?domain=${domain}` : "/cases");
+export const getCase = (caseId) => get(`/cases/${caseId}`);
 export const getProviders = () => get("/providers");
 export const getQuantumReport = () => get("/quantum/report");
 export const getSuppressions = () => get("/suppressions");
 
-export const sendFeedback = (id, action, reason) =>
-  post(`/incidents/${id}/feedback`, { action, reason, analyst: "analyst" });
+export const sendFeedback = (caseId, action, reason) =>
+  post(`/cases/${caseId}/feedback`, { action, reason, analyst: "analyst" });
 
 // Live in-process scoring. The server runs the model on these payloads.
 export const ingestBehavioral = (payload, key) => post("/ingest/behavioral", payload, key);

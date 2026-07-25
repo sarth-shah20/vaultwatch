@@ -2,9 +2,10 @@
 
 Moves the live boundary from *scored assessments* to *unscored inputs*: the
 server runs the existing models in-process, produces a validated
-``RiskAssessment``, and feeds the same ``AssessmentIngestionService`` used by
-``POST /assessments`` (so temporal correlation and incident upsert are reused
-unchanged).
+``RiskAssessment``, and feeds the same ``CaseIngestionService`` used by
+``POST /assessments`` (so decisioning and case storage are reused unchanged).
+Each request produces one independent, single-domain case — no cross-domain
+correlation.
 
 Honesty boundary: model INFERENCE is live here. Raw log -> feature engineering
 (CERT 30-day baselines, PaySim trailing-window features) remains an offline batch
@@ -17,7 +18,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.app.core.assessment_ingestion import AssessmentBatchEnvelope, AssessmentIngestionService
+from backend.app.core.case_ingestion import AssessmentBatchEnvelope, CaseIngestionService
 from backend.app.shared.assessment_schema import RiskAssessmentTransport
 from backend.app.shared.entities import RiskAssessment
 from backend.app.shared.entity_mapping import resolve_entity
@@ -69,7 +70,7 @@ def _resolve_entity(explicit: str | None, raw_id: str | None, source: str) -> st
     return None
 
 
-def _ingest(assessment: RiskAssessment, ingestion_service: AssessmentIngestionService) -> dict[str, Any]:
+def _ingest(assessment: RiskAssessment, ingestion_service: CaseIngestionService) -> dict[str, Any]:
     envelope = AssessmentBatchEnvelope(
         assessments=[RiskAssessmentTransport.from_entity(assessment).model_dump(mode="json")],
     )
@@ -84,7 +85,7 @@ def _ingest(assessment: RiskAssessment, ingestion_service: AssessmentIngestionSe
 
 
 def score_and_ingest_transaction(
-    scorer: _TransactionScorer, ingestion_service: AssessmentIngestionService, req: TransactionIngestRequest,
+    scorer: _TransactionScorer, ingestion_service: CaseIngestionService, req: TransactionIngestRequest,
 ) -> dict[str, Any]:
     entity_id = _resolve_entity(req.entity_id, req.name_orig, "paysim")
     row: dict[str, Any] = dict(req.features)
@@ -100,7 +101,7 @@ def score_and_ingest_transaction(
 
 
 def score_and_ingest_behavioral(
-    scorer: _BehavioralScorer, ingestion_service: AssessmentIngestionService, req: BehavioralWindowIngestRequest,
+    scorer: _BehavioralScorer, ingestion_service: CaseIngestionService, req: BehavioralWindowIngestRequest,
 ) -> dict[str, Any]:
     entity_id = _resolve_entity(req.entity_id, req.user_id, "cert")
     window: dict[str, Any] = dict(req.features)

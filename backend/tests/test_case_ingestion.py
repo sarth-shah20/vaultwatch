@@ -1,4 +1,8 @@
-"""HTTP and Kafka adapters share Step-6 ingestion service."""
+"""HTTP and Kafka adapters share the same case-ingestion service.
+
+Each scored assessment becomes exactly one independent, single-domain case —
+no cross-domain windowing or fusion.
+"""
 from __future__ import annotations
 
 import json
@@ -6,15 +10,14 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
-from backend.app.core.assessment_ingestion import AssessmentIngestionService
-from backend.app.core.incident_store import IncidentStore
+from backend.app.core.case_ingestion import CaseIngestionService
+from backend.app.core.case_store import CaseStore
 from backend.app.main import create_app
-from backend.app.ps2_correlation.correlation_engine import TemporalCorrelationStore
 from backend.app.ps2_correlation.correlation_engine.kafka_ingestion import KafkaAssessmentConsumer
 from backend.app.shared.assessment_schema import RiskAssessmentTransport
-from backend.app.shared.entities import Reason, RiskAssessment
+from backend.app.shared.entities import AccessDecision, Reason, RiskAssessment
 
-KEY = "step6-test-key"
+KEY = "case-test-key"
 T0 = datetime(2031, 1, 1, tzinfo=timezone.utc)
 
 
@@ -28,10 +31,7 @@ def _assessment(domain: str, minutes: int, assessment_id: str) -> dict:
 
 
 def _client() -> TestClient:
-    app = create_app(
-        store=IncidentStore(":memory:"), temporal_store=TemporalCorrelationStore(":memory:"),
-        seed=False, ingestion_api_key=KEY,
-    )
+    app = create_app(case_store=CaseStore(":memory:"), seed=False, ingestion_api_key=KEY)
     return TestClient(app)
 
 
@@ -40,7 +40,7 @@ def _post(client: TestClient, assessments: list[dict], key: str = KEY):
                        json={"schema_version": "1.0", "assessments": assessments})
 
 
-def test_http_authentication_and_live_recorrelation() -> None:
+def test_http_authentication_and_independent_cases() -> None:
     client = _client()
     payload = _assessment("ps1_behavioral", 0, "live-ps1")
     assert _post(client, [payload], "wrong").status_code == 401
@@ -49,11 +49,17 @@ def test_http_authentication_and_live_recorrelation() -> None:
     assert first["accepted"] == ["live-ps1"]
     second = _post(client, [_assessment("ps2_transaction", 45, "live-ps2")]).json()
     assert second["accepted"] == ["live-ps2"]
-    incident_id = second["affected_incident_ids"][0]
-    incident = client.get(f"/incidents/{incident_id}").json()
-    assert incident["confidence"] == "high"
-    assert incident["access_decision"] == "revoke"
-    assert incident["contributing_domains"] == ["ps1_behavioral", "ps2_transaction"]
+
+    ps1_case_id = first["affected_case_ids"][0]
+    ps2_case_id = second["affected_case_ids"][0]
+    assert ps1_case_id != ps2_case_id  # never fused into one case
+
+    ps1_case = client.get(f"/cases/{ps1_case_id}").json()
+    ps2_case = client.get(f"/cases/{ps2_case_id}").json()
+    assert ps1_case["domain"] == "ps1_behavioral"
+    assert ps2_case["domain"] == "ps2_transaction"
+    assert ps1_case["access_decision"] == AccessDecision.REVOKE.value  # .9 alone clears revoke_threshold
+    assert ps2_case["access_decision"] == AccessDecision.REVOKE.value
 
 
 def test_http_reports_duplicate_and_partial_rejection() -> None:
@@ -86,7 +92,7 @@ class _Message:
 
 def test_kafka_adapter_commits_after_service_and_dlqs_invalid() -> None:
     consumer, producer = _Consumer(), _Producer()
-    service = AssessmentIngestionService(TemporalCorrelationStore(), IncidentStore())
+    service = CaseIngestionService(CaseStore())
     adapter = KafkaAssessmentConsumer(service, consumer=consumer, producer=producer)
     result = adapter.handle_message(_Message({"schema_version": "1.0", "assessments": [_assessment("ps1_behavioral", 0, "kafka-1")]}))
     assert result["accepted"] == ["kafka-1"] and consumer.commits == 1
@@ -95,7 +101,7 @@ def test_kafka_adapter_commits_after_service_and_dlqs_invalid() -> None:
     assert producer.messages[0][0] == "vaultwatch.risk-assessments.v1.dlq"
 
 
-def test_duplicate_across_http_then_kafka_does_not_double_correlate() -> None:
+def test_duplicate_across_http_then_kafka_does_not_double_create() -> None:
     client = _client()
     payload = _assessment("ps1_behavioral", 0, "cross-transport-id")
     assert _post(client, [payload]).json()["accepted"] == ["cross-transport-id"]
@@ -105,15 +111,12 @@ def test_duplicate_across_http_then_kafka_does_not_double_correlate() -> None:
     result = adapter.handle_message(_Message({"schema_version": "1.0", "assessments": [payload]}))
     assert result["duplicate"] == ["cross-transport-id"]
     assert consumer.commits == 1
-    assert app.state.temporal_store.conn.execute(
-        "SELECT count(*) FROM risk_assessments WHERE assessment_id=?", ("cross-transport-id",)
-    ).fetchone()[0] == 1
-    assert len(app.state.temporal_store.incidents_for_entity("CERT:LIVE-001")) == 1
+    assert len(app.state.case_store.list_cases(domain="ps1_behavioral")) == 1
 
 
 def test_kafka_invalid_assessment_is_dlqd_with_validation_details() -> None:
     consumer, producer = _Consumer(), _Producer()
-    service = AssessmentIngestionService(TemporalCorrelationStore(), IncidentStore())
+    service = CaseIngestionService(CaseStore())
     adapter = KafkaAssessmentConsumer(service, consumer=consumer, producer=producer)
     result = adapter.handle_message(_Message({
         "schema_version": "1.0",

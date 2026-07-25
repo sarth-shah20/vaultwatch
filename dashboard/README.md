@@ -1,13 +1,13 @@
 # VaultWatch Analyst Dashboard (Streamlit)
 
-A thin analyst console that consumes the Correlation API (`backend/app/main.py`)
-and renders correlated `UnifiedIncident` cases.
+A thin analyst console that consumes the VaultWatch API (`backend/app/main.py`)
+and renders per-domain `Case` records. PS1 (insider threat) and PS2 (fraud) are
+independent detectors — no cross-domain correlation.
 
 ## What it shows
-- Header metrics: total incidents, revoke decisions, high-confidence count, suppressed entities.
-- Bar chart of incidents by access decision.
-- Per-incident **case file**: combined score, confidence, status, contributing
-  domains, and the reasons grouped by domain (PS1 behavioral vs PS2 transactional).
+- Header metrics: total cases, revoke decisions, PS1 case count, PS2 case count.
+- Bar chart of cases by access decision.
+- Per-case **case file**: domain, score, status, and its reasons.
 - **Analyst actions** — Acknowledge / Escalate / Dismiss (with reason) — which POST
   to the API, drive the alert lifecycle, and (on dismiss) suppress the entity.
 

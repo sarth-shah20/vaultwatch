@@ -18,7 +18,7 @@ from typing import Iterable
 import httpx
 import joblib
 
-from backend.app.core.assessment_ingestion import AssessmentBatchEnvelope
+from backend.app.core.case_ingestion import AssessmentBatchEnvelope
 from backend.app.shared.assessment_schema import RiskAssessmentTransport
 from backend.app.shared.entities import RiskAssessment
 from ml.models.cert_behavioral_scorer import CertBehavioralScorer

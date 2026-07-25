@@ -1,11 +1,12 @@
-"""Live "inject a signal, watch it escalate" demo driver.
+"""Live "inject a signal, watch it get scored" demo driver.
 
 POSTs two committed demo inputs to the live-scoring endpoints:
-  1. a real prepared CERT behavioral window  -> POST /ingest/behavioral
-  2. a realistic transaction feature row      -> POST /ingest/transaction
-Both name the same demo entity (E027), so the second signal corroborates the
-first inside the temporal window and the incident escalates to a high-confidence
-REVOKE. The server runs the models in-process; nothing is pre-scored.
+  1. a real prepared CERT behavioral window  -> POST /ingest/behavioral (PS1)
+  2. a realistic transaction feature row      -> POST /ingest/transaction (PS2)
+PS1 and PS2 are independent problem statements: each produces its own case with
+its own access decision, straight from that domain's own score — there is no
+cross-domain fusion. The server runs the models in-process; nothing is
+pre-scored.
 
 Prereqs: a running API with VAULTWATCH_INGESTION_API_KEY set, and the CERT
 behavioral joblib artifact present (gitignored; retrain or copy in). The fraud
@@ -33,6 +34,21 @@ def _load(rel_path: str) -> dict:
     return payload
 
 
+def _print_case(base: str, result: dict, fired_key: str) -> None:
+    if not result.get(fired_key):
+        print(f"  no case produced — reason: {result.get('reason')}")
+        return
+    case_id = result["affected_case_ids"][0]
+    case = httpx.get(f"{base}/cases/{case_id}", timeout=30).json()
+    print(json.dumps({
+        "case_id": case.get("case_id"),
+        "domain": case.get("domain"),
+        "entity_id": case.get("entity_id"),
+        "score": case.get("score"),
+        "access_decision": case.get("access_decision"),
+    }, indent=2))
+
+
 def main() -> int:
     key = os.getenv("VAULTWATCH_INGESTION_API_KEY")
     if not key:
@@ -40,26 +56,17 @@ def main() -> int:
         return 2
     headers = {"X-Ingestion-API-Key": key}
 
+    print("PS1 · behavioral (insider threat):")
     behavioral = httpx.post(f"{BASE}/ingest/behavioral", headers=headers, json=_load("data/synthetic/live_demo_behavioral_window.json"), timeout=60).json()
-    print("PS1 behavioral:", json.dumps({k: behavioral.get(k) for k in ("alerted", "score", "entity_id", "domain")}))
+    _print_case(BASE, behavioral, "alerted")
 
+    print("\nPS2 · transaction (fraud):")
     transaction = httpx.post(f"{BASE}/ingest/transaction", headers=headers, json=_load("data/synthetic/live_demo_transaction.json"), timeout=60).json()
-    print("PS2 transaction:", json.dumps({k: transaction.get(k) for k in ("scored", "score", "entity_id", "domain")}))
+    _print_case(BASE, transaction, "scored")
 
-    incident_ids = transaction.get("affected_incident_ids") or behavioral.get("affected_incident_ids") or []
-    if not incident_ids:
-        print("no incident produced — check the ingestion key and that both legs scored", file=sys.stderr)
+    if not (behavioral.get("alerted") or transaction.get("scored")):
+        print("\nneither leg produced a case — check the ingestion key and demo fixtures", file=sys.stderr)
         return 1
-    incident = httpx.get(f"{BASE}/incidents/{incident_ids[0]}", timeout=30).json()
-    print("\nCorrelated incident (live):")
-    print(json.dumps({
-        "incident_id": incident.get("incident_id"),
-        "entity_id": incident.get("entity_id"),
-        "combined_score": incident.get("combined_score"),
-        "confidence": incident.get("confidence"),
-        "access_decision": incident.get("access_decision"),
-        "contributing_domains": incident.get("contributing_domains"),
-    }, indent=2))
     return 0
 
 
