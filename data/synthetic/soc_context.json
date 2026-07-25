@@ -1,0 +1,46 @@
+{
+  "entities": {
+    "E027": {
+      "display_name": "Demo privileged analyst",
+      "role": "DBA",
+      "department": "Technology",
+      "privilege_level": "admin",
+      "active": true,
+      "hr_flag": "termination_notice",
+      "approved_change_window": false
+    },
+    "E010": {
+      "display_name": "Demo retail customer",
+      "customer_segment": "retail",
+      "kyc_status": "verified",
+      "active": true
+    }
+  },
+  "assets": {
+    "CORE-DB-01": {
+      "owner": "Core Banking",
+      "criticality": "critical",
+      "data_classification": "restricted",
+      "approved_maintenance": false
+    }
+  },
+  "accounts": {
+    "C-DEMO-DEST-001": {
+      "status": "active",
+      "beneficiary_age_days": 1,
+      "watchlist_match": false,
+      "mule_risk": "high"
+    }
+  },
+  "indicators": {
+    "203.0.113.42": {
+      "reputation": "malicious",
+      "source": "demo-threat-intel",
+      "tags": ["credential-access", "anonymizer"]
+    },
+    "DEVICE-DEMO-9": {
+      "managed": false,
+      "first_seen": "2031-01-01T00:00:00Z"
+    }
+  }
+}

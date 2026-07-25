@@ -10,16 +10,17 @@ which then POSTed finished verdicts to the API. The API's live capability was
 only fused.
 
 Now: `POST /ingest/transaction` and `POST /ingest/behavioral` run the existing,
-already-trained models **in-process, on request**. The server itself scores an
-unscored input and feeds the result through the same
-`AssessmentIngestionService` used by `/assessments` — identical validation,
-temporal correlation, and incident upsert, unchanged.
+already-trained models **in-process, on request**. A qualifying model output is
+then investigated by its own LiteLLM SOC agent using domain-specific enrichment
+tools. The server feeds the enriched result through the same case-ingestion
+service used by `/assessments` — identical validation, decisioning, and case
+upsert.
 
 ## The honest boundary (read before extending this)
 
-**Live = model inference + correlation + incident.** Push a prepared feature
-row/window, the server scores it, correlates it, and decides access — in one
-process, no precomputed verdict.
+**Live = model inference + agent enrichment + case.** Push a prepared feature
+row/window, the server scores it, optionally enriches it, and decides access —
+in one process, no precomputed verdict.
 
 **Still offline, still batch:** raw log/CSV parsing into feature rows.
 - CERT: `ml/data_pipeline/cert_behavioral_windows.py` builds user-hour windows
@@ -49,6 +50,9 @@ engineering." That is accurately covered — and explicitly deferred — in
   score-then-ingest glue. Entity resolution prefers an explicit `entity_id`
   override, else resolves via `backend/app/shared/entity_mapping.py`, else
   falls back to `CERT:<user_id>` (matches prior replay behavior).
+- `backend/app/agents/` — independent insider and transaction agents, LiteLLM
+  tool loop, read-only context adapters, strict output validation, and
+  fail-open enrichment behavior. See `docs/AGENT_PIPELINE.md`.
 - `backend/app/main.py` — the two endpoints, guarded by the same
   `X-Ingestion-API-Key` check as `/assessments`. Scorers are constructed once
   and cached on `app.state` (lazy, since loading the CERT joblib bundle / SHAP

@@ -122,3 +122,25 @@ def test_score_row_derives_global_synthetic_event_time_from_step(scorer_root) ->
     assert assessment.time_basis == "synthetic_step_mapping"
     assert assessment.domain == DOMAIN
     assert assessment.source == "paysim"
+
+
+def test_fraudcom_metadata_allows_dataset_specific_types_and_real_time(scorer_root) -> None:
+    meta_path = scorer_root / "ml/models/fraud_model_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta.update({
+        "dataset": "fraudcom",
+        "model_version": "fraudcom-xgb-v1",
+        "eligible_transaction_types": [],
+    })
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    scorer = FraudScorer(root=scorer_root)
+
+    assessment = scorer.score_row(
+        {**_row(type_TRANSFER=0), "type": "CARD_PAYMENT", "event_time": "2031-02-03T04:05:06Z"},
+        entity_id="E100",
+    )
+
+    assert assessment is not None
+    assert assessment.source == "fraudcom"
+    assert assessment.model_version == "fraudcom-xgb-v1"
+    assert assessment.event_time.isoformat() == "2031-02-03T04:05:06+00:00"

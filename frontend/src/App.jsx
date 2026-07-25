@@ -1,234 +1,209 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getCases, getHealth, getProviders } from "./lib/api.js";
-import CaseDetail from "./components/CaseDetail.jsx";
-import InjectPanel from "./components/InjectPanel.jsx";
-import ProblemPanel from "./components/ProblemPanel.jsx";
-import QuantumView from "./components/QuantumView.jsx";
-import { ErrorNote, Skeleton } from "./components/primitives.jsx";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import AgentWorkspace from "./components/AgentWorkspace.jsx";
+import { getCases, getHealth } from "./lib/api.js";
+import { displayIdentity, primaryActivity } from "./lib/activity.js";
+import { caseTime, fmtDateTime } from "./lib/model.js";
 
-const VIEWS = [
-  { id: "cases", label: "Cases" },
-  { id: "quantum", label: "Quantum" },
+const SECTIONS = [
+  { id: "employees", domain: "ps1_behavioral", label: "Employees", accent: "#6E4BFF" },
+  { id: "customers", domain: "ps2_transaction", label: "Customers", accent: "#FF5A36" },
 ];
 
-function Mark({ onClick }) {
-  return (
-    <button
-      onClick={onClick}
-      title="Back to home"
-      className="focusable flex items-center gap-3 rounded-sm transition-opacity hover:opacity-80"
-    >
-      {/* Two independent lanes — PS1 and PS2, side by side, never merging. */}
-      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden className="shrink-0">
-        <path d="M3 8 L23 8" stroke="#E8A33D" strokeWidth="1.75" strokeLinecap="round" />
-        <path d="M3 18 L23 18" stroke="#3DC5E8" strokeWidth="1.75" strokeLinecap="round" />
-      </svg>
-      <div className="text-left leading-none">
-        <div className="text-[17px] font-semibold tracking-tight text-chalk">VaultWatch</div>
-        <div className="mt-1 text-micro uppercase tracking-[0.18em] text-chalk-faint">
-          Insider-threat + fraud detection
-        </div>
-      </div>
-    </button>
-  );
-}
+function AlertQueue({ section, cases, selectedId, onSelect, loading }) {
+  const [query, setQuery] = useState("");
 
-function Health({ health, providers }) {
-  const ok = health?.status === "ok";
+  useEffect(() => setQuery(""), [section.id]);
+
+  const visible = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return [...cases]
+      .filter((item) => {
+        if (!term) return true;
+        const reason = item.assessment?.reasons?.[0] || {};
+        return [displayIdentity(item), reason.signal_name, primaryActivity(item)]
+          .some((value) => String(value || "").toLowerCase().includes(term));
+      })
+      .sort((a, b) => b.score - a.score);
+  }, [cases, query, section]);
+
   return (
-    <div className="flex items-center gap-4">
-      {providers && (
-        <span className="hidden font-mono text-micro uppercase tracking-wider text-chalk-faint lg:inline">
-          ps1: {providers.primary}
-          <span className="text-ink-500"> · shadow </span>
-          {providers.shadow}
-        </span>
-      )}
-      <span className="inline-flex items-center gap-2 rounded-sm border border-ink-700 bg-ink-850 px-2.5 py-1">
-        <span className={`h-1.5 w-1.5 rounded-full ${ok ? "animate-breathe bg-good" : "bg-alert"}`} />
-        <span className="font-mono text-micro uppercase tracking-wider text-chalk-dim">
-          {ok ? `live · ${health.cases} cases` : "api down"}
-        </span>
-      </span>
-    </div>
+    <aside className="queue">
+      <div className="queue-head">
+        <div className="queue-title">
+          <h1>{cases.length} alerts</h1>
+          <span>Highest risk first</span>
+        </div>
+        <label className="search">
+          <span aria-hidden="true">⌕</span>
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={`Search ${section.label.toLowerCase()}`}
+            aria-label={`Search ${section.label.toLowerCase()} alerts`}
+          />
+        </label>
+      </div>
+
+      <div className="queue-list">
+        {loading && Array.from({ length: 7 }).map((_, index) => (
+          <div className="alert-skeleton" key={index} />
+        ))}
+
+        {!loading && !visible.length && (
+          <div className="empty-state">No matching alerts.</div>
+        )}
+
+        {!loading && visible.map((item) => {
+          const selected = item.case_id === selectedId;
+          const score = Math.round(item.score * 100);
+          return (
+            <button
+              key={item.case_id}
+              className={`alert-item ${selected ? "is-selected" : ""}`}
+              style={{ "--accent": section.accent }}
+              onClick={() => onSelect(item.case_id)}
+            >
+              <div className="risk-number">{score}</div>
+              <div className="alert-copy">
+                <div className="alert-line">
+                  <strong>{displayIdentity(item)}</strong>
+                  <time>{fmtDateTime(caseTime(item))}</time>
+                </div>
+                <p>{primaryActivity(item)}</p>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </aside>
   );
 }
 
 export default function App() {
-  const [state, setState] = useState({ phase: "loading", ps1: [], ps2: [], health: null, providers: null });
-  const [view, setView] = useState(() => {
-    const v = new URLSearchParams(window.location.search).get("view");
-    return VIEWS.some((x) => x.id === v) ? v : "cases";
+  const [activeId, setActiveId] = useState(() => {
+    const section = new URLSearchParams(window.location.search).get("section");
+    return SECTIONS.some((item) => item.id === section) ? section : "employees";
   });
-  const [selectedId, setSelectedId] = useState(
-    () => new URLSearchParams(window.location.search).get("case") || null
-  );
-  const [showInject, setShowInject] = useState(
-    () => new URLSearchParams(window.location.search).get("inject") === "1"
-  );
-  const [recentIds, setRecentIds] = useState(new Set());
-  const detailRef = useRef(null);
+  const [data, setData] = useState({
+    phase: "loading",
+    health: null,
+    ps1_behavioral: [],
+    ps2_transaction: [],
+    error: null,
+  });
+  const [selectedByDomain, setSelectedByDomain] = useState({
+    ps1_behavioral: null,
+    ps2_transaction: null,
+  });
 
   const load = useCallback(async (quiet = false) => {
-    if (!quiet) setState((s) => ({ ...s, phase: "loading" }));
+    if (!quiet) setData((current) => ({ ...current, phase: "loading" }));
     try {
-      const [health, ps1Listing, ps2Listing, providers] = await Promise.all([
+      const [health, employeeCases, customerCases] = await Promise.all([
         getHealth(),
         getCases("ps1_behavioral"),
         getCases("ps2_transaction"),
-        getProviders().catch(() => null),
       ]);
-      setState({ phase: "ready", ps1: ps1Listing.cases || [], ps2: ps2Listing.cases || [], health, providers });
+      setData({
+        phase: "ready",
+        health,
+        ps1_behavioral: employeeCases.cases || [],
+        ps2_transaction: customerCases.cases || [],
+        error: null,
+      });
     } catch (error) {
-      setState({ phase: "error", ps1: [], ps2: [], health: null, providers: null, error });
+      setData((current) => ({ ...current, phase: "error", error }));
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    const timer = window.setInterval(() => load(true), 30000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  const section = SECTIONS.find((item) => item.id === activeId) || SECTIONS[0];
+  const cases = data[section.domain] || [];
+  const sortedCases = useMemo(() => [...cases].sort((a, b) => b.score - a.score), [cases]);
+  const selectedId = selectedByDomain[section.domain];
+  const selected = sortedCases.find((item) => item.case_id === selectedId) || sortedCases[0] || null;
+
+  useEffect(() => {
+    if (selected && selected.case_id !== selectedId) {
+      setSelectedByDomain((current) => ({ ...current, [section.domain]: selected.case_id }));
+    }
+  }, [section.domain, selected, selectedId]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    if (selectedId) url.searchParams.set("case", selectedId);
-    else url.searchParams.delete("case");
-    if (view !== "cases") url.searchParams.set("view", view);
-    else url.searchParams.delete("view");
+    if (activeId === "employees") url.searchParams.delete("section");
+    else url.searchParams.set("section", activeId);
     window.history.replaceState({}, "", url);
-  }, [selectedId, view]);
+  }, [activeId]);
 
-  const selected = useMemo(
-    () => [...state.ps1, ...state.ps2].find((c) => c.case_id === selectedId) || null,
-    [state.ps1, state.ps2, selectedId]
-  );
-
-  const goHome = useCallback(() => {
-    setSelectedId(null);
-    setView("cases");
-    setShowInject(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
-
-  const applyUpdate = (updated) =>
-    setState((s) => ({
-      ...s,
-      ps1: s.ps1.map((c) => (c.case_id === updated.case_id ? { ...c, ...updated } : c)),
-      ps2: s.ps2.map((c) => (c.case_id === updated.case_id ? { ...c, ...updated } : c)),
+  function updateCase(updated) {
+    setData((current) => ({
+      ...current,
+      [updated.domain]: current[updated.domain].map((item) =>
+        item.case_id === updated.case_id ? { ...item, ...updated } : item
+      ),
     }));
-
-  const selectAndScroll = useCallback((id) => {
-    setSelectedId(id);
-    if (id) setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
-  }, []);
-
-  // After a live injection, reload and flag whatever changed so it visibly lands.
-  const handleIngested = useCallback(async (affected) => {
-    await load(true);
-    if (affected?.length) {
-      setRecentIds(new Set(affected));
-      setSelectedId(affected[0]);
-      setView("cases");
-      setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 120);
-      setTimeout(() => setRecentIds(new Set()), 6000);
-    }
-  }, [load]);
+  }
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-[1400px] flex-col px-6 pb-20 lg:px-10">
-      {/* header */}
-      <header className="sticky top-0 z-20 -mx-6 mb-8 border-b rule bg-ink-900/85 px-6 py-4 backdrop-blur lg:-mx-10 lg:px-10">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <Mark onClick={goHome} />
-          <div className="flex items-center gap-4">
-            <Health health={state.health} providers={state.providers} />
-            <button
-              onClick={() => setShowInject((v) => !v)}
-              className="focusable rounded-sm border border-alert/40 bg-alert/10 px-3 py-1.5 font-mono text-micro uppercase tracking-[0.12em] text-alert-soft transition-colors hover:bg-alert/20"
-            >
-              {showInject ? "Hide inject" : "Inject signal"}
-            </button>
-          </div>
-        </div>
+    <div className="app-shell" style={{ "--accent": section.accent }}>
+      <header className="topbar">
+        <button className="brand" onClick={() => load(true)} title="Refresh alerts">
+          <span className="brand-mark">V</span>
+          <span>VaultWatch</span>
+        </button>
 
-        <nav className="mt-4 flex gap-1 border-t rule pt-3">
-          {VIEWS.map((v) => (
+        <nav className="tabs" aria-label="Monitoring sections">
+          {SECTIONS.map((item) => (
             <button
-              key={v.id}
-              onClick={() => setView(v.id)}
-              className={`focusable rounded-sm px-3 py-1.5 text-[14.5px] transition-colors ${
-                view === v.id ? "bg-ink-800 text-chalk" : "text-chalk-faint hover:bg-ink-850 hover:text-chalk-dim"
-              }`}
+              key={item.id}
+              className={item.id === activeId ? "active" : ""}
+              style={item.id === activeId ? { "--tab-accent": item.accent } : undefined}
+              onClick={() => setActiveId(item.id)}
             >
-              {v.label}
+              {item.label}
+              <span>{data[item.domain]?.length || 0}</span>
             </button>
           ))}
         </nav>
+
+        <div className="live-status" title={data.health?.agent?.model || "Shared model not selected"}>
+          <span className={data.health?.status === "ok" ? "online" : ""} />
+          {data.health?.status === "ok" ? "Live" : "Offline"}
+        </div>
       </header>
 
-      {state.phase === "error" && <ErrorNote error={state.error} onRetry={() => load()} />}
-
-      {state.phase === "loading" && (
-        <div className="space-y-4">
-          <Skeleton className="h-28" />
-          <Skeleton className="h-72" />
-          <Skeleton className="h-52" />
-        </div>
-      )}
-
-      {state.phase === "ready" && (
-        <main className="flex flex-col gap-8">
-          {showInject && (
-            <InjectPanel onIngested={handleIngested} onClose={() => setShowInject(false)} />
-          )}
-
-          {view === "cases" && (
-            <>
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-chalk sm:text-[30px]">
-                  Two problem statements. Two engines.
-                </h1>
-                <span className="text-[15px] text-chalk-faint">Insider behaviour and transaction fraud, each scored live — no cross-domain correlation.</span>
-              </div>
-
-              {selected && (
-                <section ref={detailRef}>
-                  <button
-                    onClick={() => setSelectedId(null)}
-                    className="focusable mb-2 inline-flex items-center gap-1.5 text-[13.5px] text-chalk-faint transition-colors hover:text-chalk"
-                  >
-                    <span aria-hidden>←</span> Close case
-                  </button>
-                  <div className="panel p-5">
-                    <CaseDetail case={selected} onUpdated={applyUpdate} onClose={() => setSelectedId(null)} />
-                  </div>
-                </section>
-              )}
-
-              <ProblemPanel
-                domain="ps1_behavioral"
-                title="Privileged access & insider behaviour"
-                sub="Isolation-Forest anomaly scoring over per-user activity windows (CERT)."
-                cases={state.ps1}
-                onSelect={selectAndScroll}
-              />
-              <ProblemPanel
-                domain="ps2_transaction"
-                title="Transaction fraud & telemetry"
-                sub="Gradient-boosted fraud scoring with SHAP drivers over transactions (PaySim)."
-                cases={state.ps2}
-                onSelect={selectAndScroll}
-              />
-            </>
-          )}
-
-          {view === "quantum" && <QuantumView />}
+      {data.phase === "error" ? (
+        <main className="error-page">
+          <h1>API unavailable</h1>
+          <p>{String(data.error?.message || "Start the backend and try again.")}</p>
+          <button onClick={() => load()}>Retry</button>
+        </main>
+      ) : (
+        <main className="main-layout">
+          <AlertQueue
+            section={section}
+            cases={sortedCases}
+            selectedId={selected?.case_id}
+            onSelect={(caseId) =>
+              setSelectedByDomain((current) => ({ ...current, [section.domain]: caseId }))
+            }
+            loading={data.phase === "loading"}
+          />
+          <AgentWorkspace
+            key={selected?.case_id || section.domain}
+            caseData={selected}
+            onUpdated={updateCase}
+            agentConfigured={!!data.health?.agent?.configured}
+            accent={section.accent}
+          />
         </main>
       )}
-
-      <footer className="mt-auto border-t rule pt-4 text-[13px] leading-relaxed text-chalk-faint">
-        Live boundary: models run in-process on ingest and score each event live. Raw log →
-        feature engineering remains an offline batch stage. PS1 uses the CERT insider-threat
-        dataset; PS2 uses the PaySim transaction dataset. PS1 and PS2 are independent
-        systems — there is no cross-domain correlation.
-      </footer>
     </div>
   );
 }

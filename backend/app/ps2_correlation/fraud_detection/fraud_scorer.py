@@ -11,8 +11,10 @@ Usage:
     scorer = FraudScorer(root="/path/to/repo")
     assessment = scorer.score_row(feature_row, entity_id="E027")
 
-``feature_row`` is a mapping/Series holding the model feature columns as produced
-by ml.data_pipeline.paysim_features.build_feature_set.
+``feature_row`` is a mapping/Series holding the feature columns declared in the
+model metadata. Legacy artifacts are produced by
+``ml.data_pipeline.paysim_features.build_feature_set``; FraudCom adapters can
+declare their own feature list and transaction-type eligibility.
 """
 from __future__ import annotations
 
@@ -32,7 +34,6 @@ from backend.app.shared.entities import Reason, RiskAssessment
 DOMAIN = "ps2_transaction"
 DEFAULT_MODEL_PATH = "ml/models/fraud_model.json"
 DEFAULT_META_PATH = "ml/models/fraud_model_meta.json"
-MODEL_VERSION = "paysim-xgb-v1"
 
 # The model is trained only on the transaction types that ever carry fraud in
 # PaySim. Any other type must NOT be scored — the model has no basis to
@@ -79,8 +80,8 @@ def _as_float(value) -> float:
         return 0.0
 
 
-def _event_time_and_basis(row: Mapping) -> tuple[datetime | None, str]:
-    """Prefer the pipeline timestamp; otherwise derive from the single PaySim clock."""
+def _event_time_and_basis(row: Mapping, source: str) -> tuple[datetime | None, str]:
+    """Prefer the adapter timestamp; only derive a clock for legacy PaySim rows."""
     value = row.get("event_time", row.get("timestamp")) if hasattr(row, "get") else None
     if value is not None:
         if isinstance(value, datetime):
@@ -92,7 +93,7 @@ def _event_time_and_basis(row: Mapping) -> tuple[datetime | None, str]:
         except ValueError:
             pass
     step = row.get("step") if hasattr(row, "get") else None
-    if step is not None and not pd.isna(step):
+    if source == "paysim" and step is not None and not pd.isna(step):
         return paysim_step_to_event_time(int(step)), PAYSIM_TIME_BASIS
     return None, "unknown"
 
@@ -110,6 +111,14 @@ class FraudScorer:
         meta = json.loads((root / meta_path).read_text(encoding="utf-8"))
         self.features: list[str] = list(meta["features"])
         self.threshold: float = float(meta.get("threshold", 0.5))
+        self.source: str = str(meta.get("dataset", meta.get("source", "paysim"))).lower()
+        self.model_version: str = str(meta.get("model_version", f"{self.source}-xgb-v1"))
+        configured_types = meta.get("eligible_transaction_types")
+        self.eligible_types: frozenset[str] = (
+            frozenset(str(value) for value in configured_types)
+            if configured_types is not None
+            else (FRAUD_ELIGIBLE_TYPES if self.source == "paysim" else frozenset())
+        )
 
         self._booster = xgb.Booster()
         self._booster.load_model(str(root / model_path))
@@ -136,9 +145,10 @@ class FraudScorer:
     def is_eligible(self, row: Mapping) -> bool:
         """Whether this transaction is a type the model can score.
 
-        Only TRANSFER / CASH_OUT carry fraud in PaySim and are the only types the
-        model was trained on. Uses the raw ``type`` when present, otherwise the
-        one-hot ``type_TRANSFER`` / ``type_CASH_OUT`` columns.
+        Legacy PaySim metadata defaults to TRANSFER / CASH_OUT. Other datasets
+        declare ``eligible_transaction_types`` in model metadata; an empty list
+        means every type is eligible. Uses raw ``type`` when present, otherwise
+        the legacy one-hot columns.
         """
         type_value = row.get("type") if hasattr(row, "get") else None
         if type_value is not None:
@@ -147,10 +157,10 @@ class FraudScorer:
             except (TypeError, ValueError):
                 missing = False
             if not missing:
-                return str(type_value) in FRAUD_ELIGIBLE_TYPES
+                return not self.eligible_types or str(type_value) in self.eligible_types
         cash_out = _as_float(row.get("type_CASH_OUT") if hasattr(row, "get") else None)
         transfer = _as_float(row.get("type_TRANSFER") if hasattr(row, "get") else None)
-        return bool(cash_out) or bool(transfer)
+        return not self.eligible_types or bool(cash_out) or bool(transfer)
 
     def score_row(
         self,
@@ -159,9 +169,7 @@ class FraudScorer:
         top_k: int = 3,
     ) -> RiskAssessment | None:
         """Return a RiskAssessment with SHAP-derived, plain-English reasons, or
-        ``None`` when the transaction type is not fraud-eligible (TRANSFER /
-        CASH_OUT). The model was never trained to discriminate other types, so
-        emitting a score for them would be meaningless."""
+        ``None`` when the transaction type is not eligible for the loaded model."""
 
         if not self.is_eligible(row):
             return None
@@ -174,13 +182,15 @@ class FraudScorer:
             contributions = contributions[0]
         reasons = self._reasons(frame.iloc[0], contributions, top_k)
 
-        resolved_id = entity_id or str(row.get("entity_id") if hasattr(row, "get") else None) or "unknown"
-        event_time, time_basis = _event_time_and_basis(row)
+        row_entity = row.get("entity_id") if hasattr(row, "get") else None
+        resolved_id = entity_id or (str(row_entity) if row_entity else "unknown")
+        row_source = str(row.get("data_source", self.source)).lower() if hasattr(row, "get") else self.source
+        event_time, time_basis = _event_time_and_basis(row, row_source)
         return RiskAssessment(
             entity_id=resolved_id, score=proba, reasons=reasons,
-            assessment_id=stable_assessment_id("paysim", resolved_id, event_time, MODEL_VERSION),
+            assessment_id=stable_assessment_id(row_source, resolved_id, event_time, self.model_version),
             schema_version="1.0", domain=DOMAIN, event_time=event_time,
-            time_basis=time_basis, source="paysim", model_version=MODEL_VERSION,
+            time_basis=time_basis, source=row_source, model_version=self.model_version,
         )
 
     def score_frame(self, feature_frame: pd.DataFrame, top_k: int = 3) -> list[RiskAssessment]:

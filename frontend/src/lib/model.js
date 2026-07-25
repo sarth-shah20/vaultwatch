@@ -6,10 +6,10 @@
 export const DOMAIN = {
   ps1_behavioral: {
     key: "ps1_behavioral",
-    tag: "PS1",
-    label: "Behavioural",
-    long: "Privileged access & insider behaviour",
-    hex: "#E8A33D",
+    tag: "EMP",
+    label: "Employee",
+    long: "Employee insider-risk monitoring",
+    hex: "#6E4BFF",
     text: "text-ps1",
     bg: "bg-ps1",
     ring: "ring-ps1/40",
@@ -18,10 +18,10 @@ export const DOMAIN = {
   },
   ps2_transaction: {
     key: "ps2_transaction",
-    tag: "PS2",
-    label: "Transaction",
-    long: "Transaction fraud & telemetry",
-    hex: "#3DC5E8",
+    tag: "CUS",
+    label: "Customer",
+    long: "Customer transaction-fraud monitoring",
+    hex: "#FF5A36",
     text: "text-ps2",
     bg: "bg-ps2",
     ring: "ring-ps2/40",
@@ -99,6 +99,13 @@ const UTC = { timeZone: "UTC" };
 
 export const fmtScore = (n) => (n == null ? "—" : n.toFixed(3).replace(/^0/, "·"));
 export const fmtPct = (n) => (n == null ? "—" : `${Math.round(n * 100)}%`);
+
+export const riskBand = (score = 0) => {
+  if (score >= 0.9) return { label: "Critical", color: "#D43D2F" };
+  if (score >= 0.7) return { label: "High", color: "#D96C20" };
+  if (score >= 0.4) return { label: "Elevated", color: "#6E4BFF" };
+  return { label: "Low", color: "#16885A" };
+};
 
 export const fmtDate = (d) =>
   d ? d.toLocaleDateString("en-GB", { ...UTC, day: "2-digit", month: "short" }) : "—";

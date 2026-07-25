@@ -42,6 +42,21 @@ crypto as a first-class concern.
 
 ## Component responsibilities
 
+## Detection-to-agent execution
+
+Both security pipelines use the same control shape but remain independent:
+
+```text
+CERT → Isolation Forest → insider SOC agent + insider tools → PS1 Case
+FraudCom → XGBoost/SHAP → fraud SOC agent + fraud tools → PS2 Case
+```
+
+The agents are implemented through LiteLLM and add operational context that was
+not available to the ML feature datasets. Their analysis is auditable and
+advisory; deterministic access decisioning remains the enforcement boundary.
+See `docs/AGENT_PIPELINE.md` for configuration and the FraudCom hand-off
+contract.
+
 ### 1. PS1 — Insider Threat / Privileged Access Engine
 - **Baseline** (`ps1_insider_threat/baseline/`): builds per-entity behavioral
   profiles from CERT-derived data (login times, systems touched, data volumes,
@@ -53,10 +68,15 @@ crypto as a first-class concern.
   risk multiplier.
 - **PAM** (`ps1_insider_threat/pam/`): privileged account inventory, session
   monitoring, least-privilege / just-in-time elevation, offboarding hygiene checks.
+- **SOC agent** (`agents/`): receives only PS1 detector output and may enrich it
+  with IAM/HR, asset, indicator, and prior-case tools.
 
 ### 2. PS2 — Correlation & Explainability Layer
 - **Fraud detection** (`ps2_correlation/fraud_detection/`): PaySim-trained model(s)
   detecting known fraud patterns (drain-and-cash-out, velocity anomalies, etc.)
+- **Fraud SOC agent** (`agents/`): receives only transaction detector output and
+  may enrich it with account/KYC, indicator, and prior-case tools. The scorer
+  accepts model metadata that identifies FraudCom instead of PaySim.
 - **Correlation engine** (`ps2_correlation/correlation_engine/`): joins PS1 signals
   + synthetic security telemetry + transaction signals via shared entity IDs;
   produces a fused, higher-confidence risk assessment when multiple domains agree.

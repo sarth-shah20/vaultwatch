@@ -97,12 +97,26 @@ def _post_behavioral(client, body):
 def test_anomalous_window_alerts_and_creates_case(cert_scorer) -> None:
     client = _client(cert=cert_scorer)
     body = _window("E027", 0, logon_count_user_robust_z=30.0, file_copy_count_role_robust_z=28.0, off_hours_activity=25.0)
+    body["context"] = {
+        "session_id": "SESSION-27",
+        "logs": [
+            {
+                "timestamp": T0.isoformat(),
+                "event": "USB device connected",
+                "device_id": "USB-19",
+                "hostname": "WKSTN-027",
+            }
+        ],
+    }
     result = _post_behavioral(client, body).json()
     assert result["alerted"] is True
     assert result["domain"] == "ps1_behavioral"
     assert result["entity_id"] == "E027"
     assert result["accepted"] == [result["assessment_id"]]
     assert client.get("/cases").json()["count"] == 1
+    stored = client.get(f"/cases/{result['affected_case_ids'][0]}").json()
+    assert stored["assessment"]["event_context"]["logs"][0]["event"] == "USB device connected"
+    assert stored["assessment"]["event_context"]["logs"][0]["hostname"] == "WKSTN-027"
 
 
 def test_normal_window_below_threshold_does_not_alert(cert_scorer) -> None:

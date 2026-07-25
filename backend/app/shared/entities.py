@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+from typing import Any
 from uuid import uuid4
 
 
@@ -73,6 +74,8 @@ class RiskAssessment:
     window_end: datetime | None = None
     source: str = "unknown"
     model_version: str = "unknown"
+    event_context: dict[str, Any] = field(default_factory=dict)
+    agent_analysis: AgentAnalysis | None = None
     generated_at: datetime = field(default_factory=datetime.utcnow)
 
 
@@ -91,6 +94,48 @@ class IncidentStatus(str, Enum):
     ESCALATED = "escalated"
     ACKNOWLEDGED = "acknowledged"
     DISMISSED = "dismissed"
+
+
+class AnalystVerdict(str, Enum):
+    """A bounded SOC-agent conclusion; never a free-form decision value."""
+    BENIGN = "benign"
+    SUSPICIOUS = "suspicious"
+    MALICIOUS = "malicious"
+    NEEDS_REVIEW = "needs_review"
+
+
+class AgentRunStatus(str, Enum):
+    """Whether enrichment ran. ML detection remains usable for every status."""
+    COMPLETED = "completed"
+    SKIPPED = "skipped"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass
+class AgentEvidence:
+    """One externally enriched finding cited by the analyst agent."""
+    source: str
+    finding: str
+
+
+@dataclass
+class AgentAnalysis:
+    """Auditable post-detection analysis produced through LiteLLM.
+
+    This supplements, but never overwrites, the detector score/reasons. The
+    deterministic access policy remains authoritative; the agent only makes a
+    recommendation for a human analyst to inspect.
+    """
+    status: AgentRunStatus
+    agent_name: str
+    model: str | None = None
+    verdict: AnalystVerdict = AnalystVerdict.NEEDS_REVIEW
+    confidence: float = 0.0
+    summary: str = ""
+    recommended_action: AccessDecision | None = None
+    evidence: list[AgentEvidence] = field(default_factory=list)
+    tools_used: list[str] = field(default_factory=list)
+    error: str | None = None
 
 
 @dataclass

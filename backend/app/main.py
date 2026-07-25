@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import os
 import secrets
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.app.core.case_ingestion import (
     AssessmentBatchEnvelope, CaseIngestionService, build_demo_cases,
@@ -27,6 +27,7 @@ from backend.app.ps1_insider_threat.providers import PS1ProviderConfig
 from backend.app.quantum_module.crypto_inventory.inventory import (
     DEFAULT_INVENTORY_PATH, build_report, load_inventory,
 )
+from backend.app.shared.assessment_schema import RiskAssessmentTransport
 
 
 class FeedbackIn(BaseModel):
@@ -35,9 +36,20 @@ class FeedbackIn(BaseModel):
     analyst: str = "analyst"
 
 
+class AgentChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class AgentChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    history: list[AgentChatTurn] = Field(default_factory=list, max_length=12)
+
+
 def create_app(
     case_store: Optional[CaseStore] = None, seed: bool = True, root: str = ".",
     ingestion_api_key: str | None = None, fraud_scorer=None, cert_scorer=None,
+    analyst_pipeline=None,
 ) -> FastAPI:
     app = FastAPI(title="VaultWatch API", version="0.2.0")
     app.state.case_store = case_store or CaseStore(DEFAULT_DB)
@@ -49,6 +61,10 @@ def create_app(
     # models here, mirroring the case_store injection above.
     app.state.fraud_scorer = fraud_scorer
     app.state.cert_scorer = cert_scorer
+    if analyst_pipeline is None:
+        from backend.app.agents import SOCAnalystPipeline
+        analyst_pipeline = SOCAnalystPipeline.from_env(app.state.case_store, root=root)
+    app.state.analyst_pipeline = analyst_pipeline
 
     def require_ingestion_key(provided: str | None) -> None:
         configured_key = app.state.ingestion_api_key
@@ -82,7 +98,16 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict:
-        return {"status": "ok", "cases": len(app.state.case_store.list_cases())}
+        agent_status = (
+            app.state.analyst_pipeline.status()
+            if hasattr(app.state.analyst_pipeline, "status")
+            else {"configured": False, "mode": "unknown", "model": None}
+        )
+        return {
+            "status": "ok",
+            "cases": len(app.state.case_store.list_cases()),
+            "agent": agent_status,
+        }
 
     @app.post("/assessments")
     def post_assessments(envelope: AssessmentBatchEnvelope, x_ingestion_api_key: str | None = Header(default=None)) -> dict:
@@ -94,19 +119,23 @@ def create_app(
 
     @app.post("/ingest/transaction")
     def ingest_transaction(req: TransactionIngestRequest, x_ingestion_api_key: str | None = Header(default=None)) -> dict:
-        """Score one prepared PaySim feature row live, then decide + store its own case."""
+        """Score, independently enrich with the fraud agent, decide, and store."""
         require_ingestion_key(x_ingestion_api_key)
         try:
-            return score_and_ingest_transaction(get_fraud_scorer(), app.state.ingestion_service, req)
+            return score_and_ingest_transaction(
+                get_fraud_scorer(), app.state.ingestion_service, req, app.state.analyst_pipeline,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
 
     @app.post("/ingest/behavioral")
     def ingest_behavioral(req: BehavioralWindowIngestRequest, x_ingestion_api_key: str | None = Header(default=None)) -> dict:
-        """Score one prepared CERT behavioral window live, then decide + store its own case."""
+        """Score, independently enrich with the insider agent, decide, and store."""
         require_ingestion_key(x_ingestion_api_key)
         try:
-            return score_and_ingest_behavioral(get_cert_scorer(), app.state.ingestion_service, req)
+            return score_and_ingest_behavioral(
+                get_cert_scorer(), app.state.ingestion_service, req, app.state.analyst_pipeline,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc))
 
@@ -125,6 +154,36 @@ def create_app(
     @app.get("/cases/{case_id}/feedback")
     def case_feedback(case_id: str) -> dict:
         return {"feedback": app.state.case_store.feedback_log(case_id)}
+
+    @app.post("/cases/{case_id}/agent/chat")
+    def case_agent_chat(case_id: str, body: AgentChatIn) -> dict:
+        """Case-grounded analyst chat through the configured shared LiteLLM model."""
+        if not body.message.strip():
+            raise HTTPException(status_code=422, detail="message must not be empty")
+        try:
+            case = app.state.case_store.get_case(case_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"case '{case_id}' not found")
+        assessment = RiskAssessmentTransport.model_validate(case["assessment"]).to_entity()
+        try:
+            reply = app.state.analyst_pipeline.chat(
+                assessment,
+                body.message.strip(),
+                [turn.model_dump() for turn in body.history[-12:]],
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"agent provider error: {type(exc).__name__}: {str(exc)[:300]}",
+            )
+        return {
+            "case_id": case_id,
+            "reply": reply.content,
+            "model": reply.model,
+            "tools_used": reply.tools_used,
+        }
 
     @app.post("/cases/{case_id}/feedback")
     def post_feedback(case_id: str, body: FeedbackIn) -> dict:

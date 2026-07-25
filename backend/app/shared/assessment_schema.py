@@ -3,11 +3,20 @@ from __future__ import annotations
 
 import math
 from datetime import datetime
+from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from backend.app.shared.entities import Reason, RiskAssessment
+from backend.app.shared.entities import (
+    AccessDecision,
+    AgentAnalysis,
+    AgentEvidence,
+    AgentRunStatus,
+    AnalystVerdict,
+    Reason,
+    RiskAssessment,
+)
 
 SCHEMA_VERSION = "1.0"
 
@@ -28,6 +37,66 @@ class ReasonTransport(BaseModel):
         return value
 
 
+class AgentEvidenceTransport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(min_length=1, max_length=100)
+    finding: str = Field(min_length=1, max_length=1000)
+
+
+class AgentAnalysisTransport(BaseModel):
+    """Versioned audit payload for the post-detection SOC analyst stage."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: AgentRunStatus
+    agent_name: str = Field(min_length=1, max_length=100)
+    model: str | None = Field(default=None, max_length=200)
+    verdict: AnalystVerdict = AnalystVerdict.NEEDS_REVIEW
+    confidence: float = 0.0
+    summary: str = Field(default="", max_length=2000)
+    recommended_action: AccessDecision | None = None
+    evidence: list[AgentEvidenceTransport] = Field(default_factory=list, max_length=20)
+    tools_used: list[str] = Field(default_factory=list, max_length=20)
+    error: str | None = Field(default=None, max_length=500)
+
+    @field_validator("confidence")
+    @classmethod
+    def finite_confidence(cls, value: float) -> float:
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError("agent confidence must be finite and within [0, 1]")
+        return value
+
+    @classmethod
+    def from_entity(cls, analysis: AgentAnalysis) -> "AgentAnalysisTransport":
+        return cls(
+            status=analysis.status,
+            agent_name=analysis.agent_name,
+            model=analysis.model,
+            verdict=analysis.verdict,
+            confidence=analysis.confidence,
+            summary=analysis.summary,
+            recommended_action=analysis.recommended_action,
+            evidence=[AgentEvidenceTransport(source=e.source, finding=e.finding) for e in analysis.evidence],
+            tools_used=analysis.tools_used,
+            error=analysis.error,
+        )
+
+    def to_entity(self) -> AgentAnalysis:
+        return AgentAnalysis(
+            status=self.status,
+            agent_name=self.agent_name,
+            model=self.model,
+            verdict=self.verdict,
+            confidence=self.confidence,
+            summary=self.summary,
+            recommended_action=self.recommended_action,
+            evidence=[AgentEvidence(**item.model_dump()) for item in self.evidence],
+            tools_used=self.tools_used,
+            error=self.error,
+        )
+
+
 class RiskAssessmentTransport(BaseModel):
     """JSON contract. Defaults permit loading legacy snapshots without new fields."""
 
@@ -45,6 +114,8 @@ class RiskAssessmentTransport(BaseModel):
     window_end: datetime | None = None
     source: str = "unknown"
     model_version: str = "unknown"
+    event_context: dict[str, Any] = Field(default_factory=dict)
+    agent_analysis: AgentAnalysisTransport | None = None
     generated_at: datetime = Field(default_factory=datetime.utcnow)
 
     @field_validator("score")
@@ -78,6 +149,11 @@ class RiskAssessmentTransport(BaseModel):
             "window_end": assessment.window_end,
             "source": assessment.source,
             "model_version": assessment.model_version,
+            "event_context": assessment.event_context,
+            "agent_analysis": (
+                AgentAnalysisTransport.from_entity(assessment.agent_analysis)
+                if assessment.agent_analysis is not None else None
+            ),
             "generated_at": assessment.generated_at,
         }
         return cls.model_validate(payload)
@@ -90,6 +166,8 @@ class RiskAssessmentTransport(BaseModel):
             domain=self.domain, event_time=self.event_time, time_basis=self.time_basis,
             window_start=self.window_start, window_end=self.window_end,
             source=self.source, model_version=self.model_version,
+            event_context=self.event_context,
+            agent_analysis=self.agent_analysis.to_entity() if self.agent_analysis else None,
             generated_at=self.generated_at,
         )
 

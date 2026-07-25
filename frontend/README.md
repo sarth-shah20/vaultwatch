@@ -1,84 +1,67 @@
 # VaultWatch Frontend
 
-React + Tailwind + Vite dashboard for the VaultWatch correlation API.
+React + Tailwind + Vite operations workspace for two independent security
+pipelines.
 
-## The idea behind the design
+## Product layout
 
-The product's whole claim is that **two weak signals converging in time** beat one
-loud alert. Most security dashboards bury that in a table of badges. Here it's the
-main visual instead:
+The two tabs at the top are the primary separation boundary:
 
-- **PS1 (behavioural)** rides the lane above a time axis, **PS2 (transaction)**
-  below. The two are opposite colour temperatures — warm amber vs cool cyan — so
-  their meeting reads as two genuinely different things converging.
-- A signal only **drops onto the decision axis** when the other domain also fired
-  for that same entity inside the 120-minute correlation window. The connecting
-  stem runs amber → red → cyan: two sources igniting into one decision.
-- A **lone signal** stays on its lane, stays hollow, and never reaches the axis —
-  the false-positive defence, made literal.
-- Signals with **no event time** are shown off-axis entirely, because per the
-  engine they can never enter a correlation window.
+- **Employees · Insider threat** — CERT/Isolation Forest alerts.
+- **Customers · Transaction fraud** — FraudCom/XGBoost alerts.
+
+Each tab uses the same SOC workflow without mixing evidence between domains:
+
+1. The left queue lists alerts in descending model-risk order.
+2. Each alert is reduced to its risk score, employee/account, log excerpt, and
+   observed time.
+3. Selecting an alert opens its dedicated workspace on the right.
+4. The workspace leads with the agent brief and enforced action, shows
+   analyst-visible activity logs instead of model features, and keeps secondary
+   event context behind a disclosure.
+5. The case chat calls `POST /cases/{case_id}/agent/chat` and stays grounded in
+   that case and its domain-specific enrichment tools.
+
+Historical cases created before agent enrichment display a clear `not run`
+state. New qualifying detections are analyzed automatically once the shared
+LiteLLM model is configured.
 
 ## Run locally
 
-Prereqs: Node 18+, plus the backend running (`pip install -r backend/requirements.txt`).
+Prerequisites: Node 18+ and the backend dependencies.
 
-**Terminal 1 — backend (from repo root):**
+Terminal 1, from the repository root:
 
 ```bash
 python3 -m uvicorn backend.app.main:app --port 8000
 ```
 
-**Terminal 2 — frontend (from this directory):**
+Terminal 2, from `frontend/`:
 
 ```bash
-npm install     # first time only
+npm install
 npm run dev
 ```
 
-Open **http://localhost:5173**. The dev server proxies all API routes to
-`localhost:8000`, so no CORS configuration is needed. Point it elsewhere with
-`VITE_API_TARGET=http://host:port npm run dev`.
-
-Fonts are self-hosted (`@fontsource`) so typography survives a demo room with no
-wifi.
-
-## Views
-
-- **Convergence** — the timeline, plus the incident ledger. Click any node or row
-  to open the case: the 120-minute window drawn to scale with the measured gap
-  between the two domains, per-signal evidence with weights, and the decision gate
-  showing exactly why revoke was or wasn't unlocked.
-- **PS1 · Behavioural** / **PS2 · Transaction** — what each detector sees on its
-  own, before correlation, with its score distribution.
-- **Quantum** — crypto inventory ranked for PQC migration priority, HNDL exposure
-  flagged.
-
-## Live injection
-
-**Inject signal** (top right) posts *unscored* payloads to `/ingest/behavioral`
-and `/ingest/transaction`; the server runs the models in-process and re-correlates.
-Two steps on purpose: the first signal lands alone and is capped at step-up, the
-second corroborates it and unlocks revoke.
-
-Needs the backend's `VAULTWATCH_INGESTION_API_KEY`, entered in the panel (or set
-`VITE_INGESTION_KEY`). This is a **demo control** — the key travels from the
-browser. In a real deployment a detector publishes server-side over HTTP or Kafka
-and the browser never holds it.
-
-## URL parameters
-
-Deep-linkable, so a specific case can be pasted to a colleague:
-
-- `?incident=<id>` — open a case
-- `?view=ps1|ps2|quantum` — open a view
-- `?inject=1` — open the injection panel
-
-## If the incident list looks stale
-
-The backend seeds SQLite (`data/incidents.db`) with `INSERT OR IGNORE` — it adds
-rows but never removes them, so restarts can accumulate duplicates:
+Open `http://localhost:5173`. Vite proxies the API to `localhost:8000`. For a
+different development backend:
 
 ```bash
-rm -f data/incidents.db   # from repo root; reseeds on next backend start
+VITE_API_TARGET=http://host:port npm run dev
 ```
+
+The frontend deliberately does not hold the ingestion API key. Model detections
+should enter through trusted server-side ingestion, while analysts use the
+browser only for investigation, case chat, and workflow actions.
+
+Live ingestion can include raw analyst-visible entries in `context.logs`.
+These entries pass through to the case and agent unchanged; model features and
+explanation weights are deliberately not used as a UI fallback.
+
+## Shared agent model
+
+The backend health response reports whether the shared model is configured, and
+the case chat shows whether the model is ready.
+
+The frontend needs no code change when the team chooses between Gemma and
+Gemini 3.1 Pro; only backend environment variables change.
