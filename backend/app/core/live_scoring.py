@@ -8,8 +8,11 @@ Each request produces one independent, single-domain case — no cross-domain
 correlation.
 
 Honesty boundary: model INFERENCE is live here. Raw log -> feature engineering
-(CERT 30-day baselines, PaySim trailing-window features) remains an offline batch
-stage. Inputs are prepared feature rows/windows, not raw logs.
+(CERT 30-day baselines) remains an offline batch stage for PS1. For PS2,
+directly-observed purchase features (value, age, timing, IP-derived country)
+are computed live; device/IP purchase-history features require persistent
+state this stateless endpoint does not have and default to a documented cold
+start (see ``FraudScorer.LIVE_HISTORY_FEATURES``) unless supplied precomputed.
 """
 from __future__ import annotations
 
@@ -48,17 +51,26 @@ class SOCEventContext(BaseModel):
 
 
 class TransactionIngestRequest(BaseModel):
-    """One prepared transaction feature row to score live."""
+    """One raw e-commerce purchase to score live. Never requires the fraud label."""
 
     model_config = ConfigDict(extra="forbid")
 
-    type: str = Field(min_length=1, description="raw transaction type; eligibility is declared by the loaded model metadata")
+    purchase_value: float = Field(gt=0)
+    age: int = Field(gt=0)
+    purchase_time: datetime
+    signup_time: datetime | None = None
     entity_id: str | None = None
-    name_orig: str | None = Field(default=None, description="PaySim origin account, resolved via the entity mapping when entity_id is absent")
+    user_id: str | None = Field(default=None, description="e-commerce user_id, resolved via the entity mapping when entity_id is absent")
     data_source: str | None = Field(default=None, min_length=1, description="optional dataset override; defaults to the loaded model metadata")
-    event_time: datetime | None = None
-    step: int | None = None
-    features: dict[str, float] = Field(default_factory=dict, description="feature columns declared by the loaded fraud model metadata")
+    device_id: str | None = None
+    ip_address: float | None = None
+    source: str | None = None
+    browser: str | None = None
+    sex: str | None = None
+    features: dict[str, float] = Field(
+        default_factory=dict,
+        description="optional precomputed device/IP history features from an online feature store",
+    )
     context: SOCEventContext = Field(default_factory=SOCEventContext)
 
 
@@ -77,7 +89,7 @@ class BehavioralWindowIngestRequest(BaseModel):
 
 
 class _TransactionScorer(Protocol):
-    def score_row(self, row: Any, entity_id: str | None = ..., top_k: int = ...) -> RiskAssessment | None: ...
+    def score_purchase(self, purchase: Any, entity_id: str | None = ..., top_k: int = ...) -> RiskAssessment: ...
 
 
 class _BehavioralScorer(Protocol):
@@ -125,27 +137,43 @@ def score_and_ingest_transaction(
     req: TransactionIngestRequest,
     analyst_pipeline: _AnalystPipeline | None = None,
 ) -> dict[str, Any]:
-    data_source = req.data_source or str(getattr(scorer, "source", "paysim"))
-    entity_id = _resolve_entity(req.entity_id, req.name_orig, data_source)
-    row: dict[str, Any] = dict(req.features)
-    row["type"] = req.type
-    row["data_source"] = data_source
-    if req.event_time is not None:
-        row["event_time"] = req.event_time
-    if req.step is not None:
-        row["step"] = req.step
-    assessment = scorer.score_row(row, entity_id=entity_id)
-    if assessment is None:
-        return {"scored": False, "reason": "transaction is not eligible for the loaded fraud model"}
+    data_source = req.data_source or str(getattr(scorer, "source", "fraud_ecommerce"))
+    entity_id = _resolve_entity(req.entity_id, req.user_id, data_source)
+    purchase: dict[str, Any] = {
+        "purchase_value": req.purchase_value,
+        "age": req.age,
+        "purchase_time": req.purchase_time,
+        "signup_time": req.signup_time,
+        "device_id": req.device_id,
+        "ip_address": req.ip_address,
+        "source": req.source,
+        "browser": req.browser,
+        "sex": req.sex,
+        "features": req.features,
+        "entity_id": entity_id,
+    }
+    assessment = scorer.score_purchase(purchase, entity_id=entity_id)
     context = req.context.model_dump(exclude_none=True)
     context.update({
         "data_source": data_source,
-        "origin_account_id": context.get("origin_account_id") or req.name_orig,
+        "origin_account_id": context.get("origin_account_id") or req.user_id,
     })
     assessment.event_context = context
     if analyst_pipeline is not None:
         assessment.agent_analysis = analyst_pipeline.analyze(assessment, context)
-    return {"scored": True, **_ingest(assessment, ingestion_service)}
+
+    from backend.app.ps2_correlation.fraud_detection import classify_risk
+
+    threshold = float(getattr(scorer, "threshold", 0.5))
+    risk_level, recommended_action = classify_risk(assessment.score, threshold)
+    return {
+        "scored": True,
+        "fraud_probability": round(assessment.score, 6),
+        "model_threshold": threshold,
+        "risk_level": risk_level,
+        "recommended_action": recommended_action,
+        **_ingest(assessment, ingestion_service),
+    }
 
 
 def score_and_ingest_behavioral(

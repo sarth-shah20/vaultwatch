@@ -233,8 +233,9 @@ def test_agent_analysis_round_trips_through_assessment_transport() -> None:
 def test_transaction_endpoint_persists_agent_analysis() -> None:
     class Scorer:
         source = "fraudcom"
+        threshold = 0.5
 
-        def score_row(self, _row, entity_id=None, top_k=3):
+        def score_purchase(self, _purchase, entity_id=None, top_k=3):
             return RiskAssessment(
                 assessment_id="fraudcom-agent-e2e",
                 entity_id=entity_id or "unknown",
@@ -281,9 +282,10 @@ def test_transaction_endpoint_persists_agent_analysis() -> None:
         "/ingest/transaction",
         headers={"X-Ingestion-API-Key": "agent-key"},
         json={
-            "type": "CARD_TRANSFER",
+            "purchase_value": 250.0,
+            "age": 33,
+            "purchase_time": "2015-01-01T00:05:00Z",
             "entity_id": "E027",
-            "features": {"velocity_1h": 12},
             "context": {"destination_account_id": "DEST-9"},
         },
     )

@@ -1,70 +1,129 @@
-"""Explainable fraud scoring for PS2.
+"""Explainable e-commerce purchase-fraud scoring for PS2.
 
-Loads the trained XGBoost model and turns a transaction's features into a shared
-``RiskAssessment`` whose ``reasons`` come straight from that transaction's SHAP
+Loads the trained XGBoost model and turns a purchase's features into a shared
+``RiskAssessment`` whose ``reasons`` come straight from that purchase's SHAP
 contributions (top drivers, rendered in plain English). This is the PS2
-"explainable AI-driven threat intelligence" requirement — every score ships with
-its structured "why" from the moment it is created, ready for the correlation
-engine and the incident case file.
+"explainable AI-driven threat intelligence" requirement — every score ships
+with its structured "why" from the moment it is created.
+
+Two entry points:
+
+- ``score_row(row, ...)``: ``row`` already holds the model's exact feature
+  columns (as produced by ``ml.data_pipeline.ecommerce_features.build_feature_set``
+  + ``ml.models.train_fraud_model.one_hot_encode`` for offline/batch scoring).
+- ``score_purchase(purchase, ...)``: ``purchase`` is a raw purchase request
+  (user_id, signup_time, purchase_time, purchase_value, device_id, source,
+  browser, sex, age, ip_address). Directly-observed features are derived
+  in-process; device/IP history features require persistent state this
+  stateless scorer does not have and default to a documented cold start
+  (see ``_derive_live_row``) unless the caller supplies precomputed values.
 
 Usage:
     scorer = FraudScorer(root="/path/to/repo")
-    assessment = scorer.score_row(feature_row, entity_id="E027")
-
-``feature_row`` is a mapping/Series holding the feature columns declared in the
-model metadata. Legacy artifacts are produced by
-``ml.data_pipeline.paysim_features.build_feature_set``; FraudCom adapters can
-declare their own feature list and transaction-type eligibility.
+    assessment = scorer.score_purchase(purchase_fields, entity_id="E027")
 """
 from __future__ import annotations
 
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Mapping
 
 import numpy as np
 import pandas as pd
 import xgboost as xgb
 
 from backend.app.shared.assessment_schema import stable_assessment_id
-from backend.app.shared.time_mapping import PAYSIM_TIME_BASIS, paysim_step_to_event_time
 from backend.app.shared.entities import Reason, RiskAssessment
+from ml.data_pipeline.ecommerce_features import load_ip_country_map, map_ip_to_country
 
 DOMAIN = "ps2_transaction"
 DEFAULT_MODEL_PATH = "ml/models/fraud_model.json"
 DEFAULT_META_PATH = "ml/models/fraud_model_meta.json"
+DEFAULT_IP_COUNTRY_PATH = "data/raw/fraud_ecommerce/IpAddress_to_Country.csv"
+MODEL_VERSION = "ecommerce-xgb-v1"
+SOURCE = "fraud_ecommerce"
 
-# The model is trained only on the transaction types that ever carry fraud in
-# PaySim. Any other type must NOT be scored — the model has no basis to
-# discriminate on it, so the scorer returns None (no assessment) instead.
-FRAUD_ELIGIBLE_TYPES = frozenset({"TRANSFER", "CASH_OUT"})
+# Live (single-request) history features this stateless scorer cannot compute
+# without a persistent feature store keyed by device_id/ip_address/user_id.
+# They default to cold start (0 / no prior activity) at live-scoring time
+# unless the caller supplies precomputed values via purchase["features"].
+# See docs/DATASETS.md "Online inference limitations".
+LIVE_HISTORY_FEATURES = (
+    "prior_txn_count_on_device",
+    "prior_txn_count_on_ip",
+    "prior_distinct_users_on_device",
+    "prior_distinct_users_on_ip",
+    "has_prior_device_activity",
+    "has_prior_ip_activity",
+)
 
-# Plain-English phrasing for each model feature, used to render reasons.
+# Plain-English phrasing for numeric/indicator model features, used to render
+# reasons. One-hot categorical dummies (source_*, browser_*, sex_*, country_*)
+# are phrased generically by ``_phrase``.
 FEATURE_PHRASES: dict[str, str] = {
-    "amount": "transaction amount",
-    "oldbalanceOrg": "origin balance before the transaction",
-    "newbalanceOrig": "origin balance after the transaction",
-    "oldbalanceDest": "destination balance before the transaction",
-    "newbalanceDest": "destination balance after the transaction",
-    "error_balance_orig": "origin balance does not reconcile after the transaction",
-    "error_balance_dest": "destination balance does not reconcile after the transaction",
-    "is_merchant_dest": "destination is a merchant account",
-    "hour_of_day": "hour of day",
-    "day_index": "day index",
-    "orig_txn_count_trailing_window": "origin transaction count in the trailing window",
-    "orig_total_amount_trailing_window": "origin total amount in the trailing window",
-    "orig_unique_dest_trailing_window": "distinct destinations in the trailing window",
-    "orig_steps_since_prev_txn": "time since the origin's previous transaction",
-    "amount_to_orig_trailing_avg_amount": "amount vs. the origin's recent average",
-    "is_transfer_then_cashout": "a transfer was immediately followed by a cash-out",
-    "type_CASH_OUT": "transaction type is CASH_OUT",
-    "type_TRANSFER": "transaction type is TRANSFER",
+    "purchase_value": "purchase value",
+    "age": "customer age",
+    "seconds_since_signup": "time between account signup and this purchase",
+    "purchase_hour": "hour of day the purchase occurred",
+    "purchase_dayofweek": "day of week of the purchase",
+    "is_weekend": "purchase occurred on a weekend",
+    "is_unknown_country": "the IP address could not be mapped to a known country",
+    "prior_txn_count_on_device": "prior purchases seen from this device",
+    "prior_txn_count_on_ip": "prior purchases seen from this IP address",
+    "prior_distinct_users_on_device": "distinct users previously seen on this device",
+    "prior_distinct_users_on_ip": "distinct users previously seen on this IP address",
+    "has_prior_device_activity": "this device has prior purchase history",
+    "has_prior_ip_activity": "this IP address has prior purchase history",
 }
+
+_CATEGORY_PREFIX_PHRASES: dict[str, str] = {
+    "source_": "traffic source is ",
+    "browser_": "browser is ",
+    "sex_": "customer sex is ",
+    "country_": "purchase IP maps to country ",
+}
+
+# PS2's own access-control vocabulary — deliberately distinct from the shared
+# ALLOW/STEP_UP_AUTH/THROTTLE/REVOKE AccessDecision used for Case storage
+# (backend/app/core/decision.py), which stays the same for PS1 and PS2 alike.
+# This is the fraud-specific recommendation returned in the live-scoring
+# response. Bands scale off the model's own validation-tuned threshold rather
+# than a fixed cutoff, so a fresh training run's threshold still yields
+# sensible bands.
+RISK_LEVELS = ("low", "medium", "high", "critical")
+RECOMMENDED_ACTIONS = ("APPROVE", "STEP_UP", "HOLD", "BLOCK")
+
+
+def classify_risk(probability: float, threshold: float) -> tuple[str, str]:
+    """Map a fraud probability to a PS2 risk level + recommended action.
+
+    Bands are relative to the model's own tuned ``threshold`` (not a fixed
+    0.9 cutoff): below half the threshold is APPROVE, up to the threshold is
+    STEP_UP, up to double the threshold (capped at 0.95) is HOLD, and above
+    that is BLOCK.
+    """
+    block_at = min(0.95, threshold * 2)
+    if probability >= block_at:
+        return "critical", "BLOCK"
+    if probability >= threshold:
+        return "high", "HOLD"
+    if probability >= threshold * 0.5:
+        return "medium", "STEP_UP"
+    return "low", "APPROVE"
+
+
+def _phrase(feature: str) -> str:
+    if feature in FEATURE_PHRASES:
+        return FEATURE_PHRASES[feature]
+    for prefix, label in _CATEGORY_PREFIX_PHRASES.items():
+        if feature.startswith(prefix):
+            return label + feature[len(prefix):]
+    return feature
 
 
 def _as_float(value) -> float:
-    """Coerce a possibly-missing one-hot/flag value to a float (missing -> 0)."""
+    """Coerce a possibly-missing numeric/flag value to a float (missing -> 0)."""
     if value is None:
         return 0.0
     try:
@@ -80,45 +139,36 @@ def _as_float(value) -> float:
         return 0.0
 
 
-def _event_time_and_basis(row: Mapping, source: str) -> tuple[datetime | None, str]:
-    """Prefer the adapter timestamp; only derive a clock for legacy PaySim rows."""
-    value = row.get("event_time", row.get("timestamp")) if hasattr(row, "get") else None
-    if value is not None:
-        if isinstance(value, datetime):
-            return value, str(row.get("time_basis", PAYSIM_TIME_BASIS))
-        try:
-            return datetime.fromisoformat(str(value).replace("Z", "+00:00")), str(
-                row.get("time_basis", PAYSIM_TIME_BASIS)
-            )
-        except ValueError:
-            pass
-    step = row.get("step") if hasattr(row, "get") else None
-    if source == "paysim" and step is not None and not pd.isna(step):
-        return paysim_step_to_event_time(int(step)), PAYSIM_TIME_BASIS
-    return None, "unknown"
+def _parse_time(value) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 class FraudScorer:
-    """Loads the trained model + SHAP explainer and scores transactions."""
+    """Loads the trained model + SHAP explainer and scores e-commerce purchases."""
 
     def __init__(
         self,
         root: str | Path = ".",
         model_path: str = DEFAULT_MODEL_PATH,
         meta_path: str = DEFAULT_META_PATH,
+        ip_country_path: str = DEFAULT_IP_COUNTRY_PATH,
     ) -> None:
         root = Path(root)
         meta = json.loads((root / meta_path).read_text(encoding="utf-8"))
         self.features: list[str] = list(meta["features"])
+        self.numeric_features: list[str] = list(meta.get("numeric_features", []))
+        self.categories: dict[str, list[str]] = dict(meta.get("categorical_features", {}))
         self.threshold: float = float(meta.get("threshold", 0.5))
-        self.source: str = str(meta.get("dataset", meta.get("source", "paysim"))).lower()
-        self.model_version: str = str(meta.get("model_version", f"{self.source}-xgb-v1"))
-        configured_types = meta.get("eligible_transaction_types")
-        self.eligible_types: frozenset[str] = (
-            frozenset(str(value) for value in configured_types)
-            if configured_types is not None
-            else (FRAUD_ELIGIBLE_TYPES if self.source == "paysim" else frozenset())
-        )
+        self.calibration: dict | None = meta.get("calibration")
+        self.source: str = SOURCE
+        self.model_version: str = MODEL_VERSION
 
         self._booster = xgb.Booster()
         self._booster.load_model(str(root / model_path))
@@ -129,6 +179,11 @@ class FraudScorer:
 
         self._explainer = shap.TreeExplainer(self._booster)
 
+        ip_country_full_path = root / ip_country_path
+        self._country_ranges = (
+            load_ip_country_map(str(ip_country_full_path)) if ip_country_full_path.exists() else None
+        )
+
     def _frame(self, row: Mapping) -> pd.DataFrame:
         values = {}
         for feature in self.features:
@@ -138,68 +193,123 @@ class FraudScorer:
             values[feature] = pd.to_numeric(pd.Series([value]), errors="coerce")
         return pd.DataFrame(values, columns=self.features)
 
+    def _apply_calibration(self, proba: float) -> float:
+        if not self.calibration:
+            return proba
+        x = np.asarray(self.calibration["x_thresholds"], dtype=float)
+        y = np.asarray(self.calibration["y_thresholds"], dtype=float)
+        return float(np.interp(proba, x, y))
+
     def predict_proba(self, row: Mapping) -> float:
         matrix = xgb.DMatrix(self._frame(row), feature_names=self.features)
-        return float(self._booster.predict(matrix)[0])
+        raw = float(self._booster.predict(matrix)[0])
+        return self._apply_calibration(raw)
 
-    def is_eligible(self, row: Mapping) -> bool:
-        """Whether this transaction is a type the model can score.
+    def recommended_action(self, probability: float) -> tuple[str, str]:
+        """PS2's own (risk_level, recommended_action) for a scored probability."""
+        return classify_risk(probability, self.threshold)
 
-        Legacy PaySim metadata defaults to TRANSFER / CASH_OUT. Other datasets
-        declare ``eligible_transaction_types`` in model metadata; an empty list
-        means every type is eligible. Uses raw ``type`` when present, otherwise
-        the legacy one-hot columns.
+    def _derive_live_row(self, purchase: Mapping) -> dict:
+        """Build the model feature row for a raw, unscored purchase request.
+
+        Directly-observed features (purchase value/age/timing/country) are
+        computed here. Device/IP history features default to cold start
+        (see ``LIVE_HISTORY_FEATURES``) unless the caller passes precomputed
+        values through ``purchase["features"]`` (e.g. from an online feature
+        store keyed by device_id/ip_address/user_id).
         """
-        type_value = row.get("type") if hasattr(row, "get") else None
-        if type_value is not None:
-            try:
-                missing = pd.isna(type_value)
-            except (TypeError, ValueError):
-                missing = False
-            if not missing:
-                return not self.eligible_types or str(type_value) in self.eligible_types
-        cash_out = _as_float(row.get("type_CASH_OUT") if hasattr(row, "get") else None)
-        transfer = _as_float(row.get("type_TRANSFER") if hasattr(row, "get") else None)
-        return not self.eligible_types or bool(cash_out) or bool(transfer)
+
+        required = ("purchase_value", "age", "purchase_time")
+        missing = [field for field in required if purchase.get(field) is None]
+        if missing:
+            raise ValueError(f"Missing required purchase field(s): {', '.join(missing)}")
+
+        purchase_time = _parse_time(purchase.get("purchase_time"))
+        if purchase_time is None:
+            raise ValueError("purchase_time could not be parsed as an ISO timestamp")
+        signup_time = _parse_time(purchase.get("signup_time"))
+
+        row: dict = {
+            "purchase_value": _as_float(purchase.get("purchase_value")),
+            "age": _as_float(purchase.get("age")),
+            "purchase_hour": float(purchase_time.hour),
+            "purchase_dayofweek": float(purchase_time.weekday()),
+            "is_weekend": float(purchase_time.weekday() >= 5),
+        }
+        row["seconds_since_signup"] = (
+            (purchase_time - signup_time).total_seconds() if signup_time is not None else np.nan
+        )
+
+        ip_address = purchase.get("ip_address")
+        country = "Unknown"
+        if ip_address is not None and self._country_ranges is not None:
+            country = map_ip_to_country(pd.Series([ip_address]), self._country_ranges).iloc[0]
+        row["is_unknown_country"] = float(country == "Unknown")
+
+        raw_categories = {
+            "source": purchase.get("source"),
+            "browser": purchase.get("browser"),
+            "sex": purchase.get("sex"),
+            "country": country,
+        }
+        for column, values in self.categories.items():
+            raw_value = raw_categories.get(column)
+            for value in values:
+                row[f"{column}_{value}"] = float(raw_value is not None and str(raw_value) == value)
+
+        precomputed_history = purchase.get("features") or {}
+        for feature in LIVE_HISTORY_FEATURES:
+            row[feature] = _as_float(precomputed_history.get(feature, 0.0))
+
+        row["event_time"] = purchase_time
+        row["entity_id"] = purchase.get("entity_id")
+        return row
+
+    def score_purchase(
+        self,
+        purchase: Mapping,
+        entity_id: str | None = None,
+        top_k: int = 3,
+    ) -> RiskAssessment:
+        """Score a raw, unscored purchase request. Never requires the fraud label."""
+
+        row = self._derive_live_row(purchase)
+        return self.score_row(row, entity_id=entity_id or purchase.get("entity_id"), top_k=top_k)
 
     def score_row(
         self,
         row: Mapping,
         entity_id: str | None = None,
         top_k: int = 3,
-    ) -> RiskAssessment | None:
-        """Return a RiskAssessment with SHAP-derived, plain-English reasons, or
-        ``None`` when the transaction type is not eligible for the loaded model."""
-
-        if not self.is_eligible(row):
-            return None
+    ) -> RiskAssessment:
+        """Score a row already holding the model's feature columns."""
 
         frame = self._frame(row)
-        proba = float(self._booster.predict(xgb.DMatrix(frame, feature_names=self.features))[0])
+        raw_proba = float(self._booster.predict(xgb.DMatrix(frame, feature_names=self.features))[0])
+        proba = self._apply_calibration(raw_proba)
 
         contributions = np.asarray(self._explainer.shap_values(frame))
         if contributions.ndim == 2:
             contributions = contributions[0]
         reasons = self._reasons(frame.iloc[0], contributions, top_k)
 
-        row_entity = row.get("entity_id") if hasattr(row, "get") else None
-        resolved_id = entity_id or (str(row_entity) if row_entity else "unknown")
-        row_source = str(row.get("data_source", self.source)).lower() if hasattr(row, "get") else self.source
-        event_time, time_basis = _event_time_and_basis(row, row_source)
+        resolved_id = entity_id or str(row.get("entity_id") if hasattr(row, "get") else None) or "unknown"
+        event_time = row.get("event_time") if hasattr(row, "get") else None
+        event_time = event_time if isinstance(event_time, datetime) else _parse_time(event_time)
+        time_basis = "observed_purchase_time" if event_time is not None else "unknown"
+
         return RiskAssessment(
             entity_id=resolved_id, score=proba, reasons=reasons,
-            assessment_id=stable_assessment_id(row_source, resolved_id, event_time, self.model_version),
+            assessment_id=stable_assessment_id(SOURCE, resolved_id, event_time, MODEL_VERSION),
             schema_version="1.0", domain=DOMAIN, event_time=event_time,
-            time_basis=time_basis, source=row_source, model_version=self.model_version,
+            time_basis=time_basis, source=SOURCE, model_version=MODEL_VERSION,
         )
 
     def score_frame(self, feature_frame: pd.DataFrame, top_k: int = 3) -> list[RiskAssessment]:
-        """Score a feature frame, skipping rows whose type is not fraud-eligible."""
+        """Score every row of an already-featured frame (offline/batch path)."""
         assessments: list[RiskAssessment] = []
         for record in feature_frame.to_dict(orient="records"):
-            assessment = self.score_row(record, entity_id=record.get("entity_id"), top_k=top_k)
-            if assessment is not None:
-                assessments.append(assessment)
+            assessments.append(self.score_row(record, entity_id=record.get("entity_id"), top_k=top_k))
         return assessments
 
     def _reasons(self, values: pd.Series, contributions: np.ndarray, top_k: int) -> list[Reason]:
@@ -214,7 +324,7 @@ class FraudScorer:
             direction = "raises" if signed > 0 else "lowers"
             raw_value = values[feature]
             raw_txt = "n/a" if pd.isna(raw_value) else f"{float(raw_value):g}"
-            phrase = FEATURE_PHRASES.get(feature, feature)
+            phrase = _phrase(feature)
             reasons.append(
                 Reason(
                     signal_name=feature,

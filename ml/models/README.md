@@ -1,44 +1,38 @@
-# Trained fraud model artifacts
+# Trained fraud model artifact
 
-The trained PaySim fraud models are **committed directly** to this folder for team
-handoff, so teammates can load and score without retraining:
+The trained Fraud E-commerce model is **committed directly** to this folder
+for team handoff, so teammates can load and score without retraining:
 
 | File | What it is |
 |---|---|
-| `fraud_model.json` | Full / primary demo model (raw balances included) — PR-AUC 0.9998 |
-| `fraud_model_meta.json` | Full model metadata: feature list, tuned threshold, split, params |
-| `fraud_model_hardened.json` | Production-realistic variant (raw + destination balances dropped) — PR-AUC 0.9195 |
-| `fraud_model_hardened_meta.json` | Hardened model metadata |
+| `fraud_model.json` | XGBoost booster (see `docs/PS2_FRAUD_MODEL.md` for metrics) |
+| `fraud_model_meta.json` | Feature list (numeric + one-hot categorical), fit categories, tuned threshold, calibration, split, params |
 
-See `ml/evaluation/fraud_report.md` for the side-by-side metrics and
-`ml/evaluation/leakage_analysis.md` for why the two numbers differ.
+The previous PaySim-era `fraud_model_hardened.json` / `fraud_model_hardened_meta.json`
+dual-model setup has been removed — that split existed only to separate PaySim's
+raw-balance-column artifacts from its behavioral features, which has no
+equivalent in this dataset.
 
 ## Loading a model
 
 ```python
 from backend.app.ps2_correlation.fraud_detection import FraudScorer
 
-# primary (default paths)
 scorer = FraudScorer(root=".")
-# hardened variant
-hardened = FraudScorer(
-    root=".",
-    model_path="ml/models/fraud_model_hardened.json",
-    meta_path="ml/models/fraud_model_hardened_meta.json",
-)
 ```
 
-The scorer is variant-agnostic — it reads the feature list and threshold from the
-meta file you point it at.
+The scorer reads the feature list, fit categories, threshold, and calibration
+knots from `fraud_model_meta.json`.
 
-## Regenerating (fallback)
+## Regenerating
 
-Committed artifacts are the convenient default. To produce fresh weights (e.g. after
-changing features), drop PaySim into `data/raw/paysim/` and run:
+Place `Fraud_Data.csv` and `IpAddress_to_Country.csv` under
+`data/raw/fraud_ecommerce/` (see `docs/DATASETS.md`), then:
 
 ```bash
-python3 ml/models/train_fraud_model.py --paysim-dir data/raw/paysim
+python3 ml/models/train_fraud_model.py
 ```
 
-Fixed random seeds make the results reproducible. Other `*.json` files written under
-`ml/models/` remain gitignored; only these four artifacts are tracked.
+Fixed random seeds make the results reproducible. Other `*.json` files
+written under `ml/models/` remain gitignored; only the two files above are
+tracked.

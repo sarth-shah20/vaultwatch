@@ -1,31 +1,35 @@
-# PaySim Fraud Model — Evaluation Report
+# Fraud E-commerce Model — Evaluation Report
 
-- Trained: 2026-07-14T11:37:36.525518+00:00
-- Scope: TRANSFER + CASH_OUT (only types that carry fraud in PaySim)
-- Split: time-based on step (train<= 323, val<= 377, test after)
-- Two models are trained from the same split; see the artifact discussion in `leakage_analysis.md`.
+- Trained: 2026-07-25T18:23:52.614401+00:00
+- Scope: e-commerce PURCHASE fraud (device/IP reuse, signup-to-purchase timing, purchase-value anomalies) — NOT bank-transfer/UPI fraud.
+- Split: chronological on purchase_time (train<= 2015-08-05T11:07:00, val<= 2015-09-14T02:14:58, test after).
+- Calibration: isotonic, applied (validation Brier 0.1408 -> 0.0413).
 
-## Model comparison (held-out test set)
+## Baseline vs. final model (held-out test set)
 
-| Model | Features | PR-AUC | ROC-AUC | Precision | Recall | F1 |
-|---|---|---|---|---|---|---|
-| full — primary demo model (raw balances included) | 18 | 0.9998 | 1.0000 | 0.996 | 0.986 | 0.991 |
-| hardened — production-realistic variant (raw + destination balances dropped) | 14 | 0.9195 | 0.9975 | 0.963 | 0.815 | 0.883 |
+| Model | Features | Threshold | PR-AUC | ROC-AUC | Precision | Recall | F1 | FPR | Alerts/1000 | Brier |
+|---|---|---|---|---|---|---|---|---|---|---|
+| baseline (logistic, purchase attrs only) | 5 | 0.3076 | 0.0442 | 0.4828 | 0.040 | 0.135 | 0.062 | 0.1547 | 153.80 | 0.0767 |
+| final (XGBoost, full feature set) | 38 | 0.1996 | 0.1255 | 0.6451 | 0.230 | 0.339 | 0.274 | 0.0545 | 67.46 | 0.0410 |
 
-## Per-model detail
+## Final model — threshold sweep (held-out test set)
 
-### full — primary demo model (raw balances included)
+| Threshold | Precision | Recall | F1 | FPR | Alerts/1000 |
+|---|---|---|---|---|---|
+| 0.1996 | 0.230 | 0.339 | 0.274 | 0.0545 | 67.46 |
+| 0.3000 | 0.339 | 0.076 | 0.125 | 0.0071 | 10.28 |
+| 0.5000 | 0.000 | 0.000 | 0.000 | 0.0000 | 0.00 |
+| 0.7000 | 0.000 | 0.000 | 0.000 | 0.0000 | 0.00 |
+| 0.9000 | 0.000 | 0.000 | 0.000 | 0.0000 | 0.00 |
 
-- Test rows 408,077, fraud 4,010; threshold 0.9842; best_iteration 72.
-- Confusion (tn, fp, fn, tp): 404053, 14, 57, 3953.
-- Top SHAP features: error_balance_orig, oldbalanceOrg, newbalanceOrig, day_index, oldbalanceDest.
+## Final model detail
 
-### hardened — production-realistic variant (raw + destination balances dropped)
+- Test rows 22,666, fraud 1,034; frozen threshold 0.1996 (tuned on validation only); best_iteration 11.
+- Confusion (tn, fp, fn, tp): 20454, 1178, 683, 351.
+- Fraud capture rate 0.339; false positive rate 0.0545; 67.46 alerts per 1,000 transactions.
+- Top SHAP features: seconds_since_signup, prior_txn_count_on_device, prior_txn_count_on_ip, has_prior_ip_activity, prior_distinct_users_on_device.
 
-- Test rows 408,077, fraud 4,010; threshold 0.9869; best_iteration 53.
-- Confusion (tn, fp, fn, tp): 403943, 124, 743, 3267.
-- Top SHAP features: error_balance_orig, day_index, hour_of_day, error_balance_dest, amount.
+## Known limitations
 
-## Reading these numbers
-
-PR-AUC is the headline metric because the positive rate is ~0.3% (accuracy is uninformative). The **full** model is near-perfect largely because of PaySim balance-column artifacts (see `leakage_analysis.md`); the **hardened** model drops the raw + destination balances for a lower, more real-world-representative score. Note the hardened variant keeps `error_balance_dest`, which still partially reflects the destination-balance quirk — a strict behavioral-only floor (no balance-derived features) is far lower still (~0.34 PR-AUC).
+- Fraud_Data.csv has exactly one purchase per user_id, so user-level velocity features (user_prior_txn_count, time_since_user_prev_txn_seconds, purchase_value_vs_user_avg_ratio, has_user_history) are always cold-start and were excluded from training; the pipeline still computes them for any future dataset with repeat purchasers.
+- `country` is capped to the most frequent values seen in training; rarer/unseen countries fall back to no country flag rather than an explicit 'other' signal.

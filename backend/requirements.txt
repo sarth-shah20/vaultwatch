@@ -5,3 +5,10 @@ httpx>=0.27
 pydantic>=2
 kafka-python>=2.0.2
 litellm>=1.63
+
+# backend/app/ps2_correlation/fraud_detection/fraud_scorer.py loads the
+# trained XGBoost model + SHAP explainer directly, in-process.
+numpy>=1.26,<3
+pandas>=2.0
+xgboost>=2.0
+shap>=0.45

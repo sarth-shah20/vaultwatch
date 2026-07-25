@@ -22,13 +22,26 @@ from backend.app.main import create_app
 from backend.app.ps2_correlation.fraud_detection import FraudScorer
 from ml.models.cert_behavioral_scorer import CertBehavioralScorer
 from ml.models.train_cert_behavioral_model import anomaly_scores
-from ml.models.train_fraud_model import FEATURE_COLUMNS
 
 KEY = "live-test-key"
 T0 = datetime(2031, 1, 1, tzinfo=timezone.utc)
 
 # Two of these are robust-z columns so the scorer can derive explanation reasons.
 CERT_FEATURES = ["logon_count_user_robust_z", "file_copy_count_role_robust_z", "off_hours_activity"]
+
+# PS2 fraud-scorer fixture columns, only used by the cross-domain independence
+# check below (test_behavioral_and_transaction_produce_independent_cases) — the
+# PS1 behavioral tests in this file never touch these.
+_PS2_NUMERIC_FEATURES = [
+    "purchase_value", "age", "seconds_since_signup", "purchase_hour", "purchase_dayofweek",
+    "is_weekend", "is_unknown_country", "prior_txn_count_on_device", "prior_txn_count_on_ip",
+    "prior_distinct_users_on_device", "prior_distinct_users_on_ip",
+    "has_prior_device_activity", "has_prior_ip_activity",
+]
+_PS2_CATEGORIES = {"source": ["Ads", "SEO"], "browser": ["Chrome", "Safari"], "sex": ["F", "M"], "country": ["Unknown"]}
+_PS2_FEATURE_COLUMNS = _PS2_NUMERIC_FEATURES + [
+    f"{col}_{val}" for col, values in _PS2_CATEGORIES.items() for val in values
+]
 
 
 @pytest.fixture
@@ -61,14 +74,18 @@ def cert_scorer() -> CertBehavioralScorer:
 def _fraud_scorer(tmp_path) -> FraudScorer:
     rng = np.random.default_rng(1)
     n = 800
-    x = pd.DataFrame({feature: rng.normal(size=n) for feature in FEATURE_COLUMNS})
-    y = ((x["error_balance_orig"] > 0.3) | (x["is_transfer_then_cashout"] > 0.5)).astype(int)
+    x = pd.DataFrame({feature: rng.normal(size=n) for feature in _PS2_FEATURE_COLUMNS})
+    y = (x["seconds_since_signup"] < -0.3).astype(int)
     model = xgb.XGBClassifier(n_estimators=40, max_depth=3, eval_metric="logloss", random_state=0, n_jobs=1)
     model.fit(x, y)
     (tmp_path / "ml/models").mkdir(parents=True)
     model.save_model(str(tmp_path / "ml/models/fraud_model.json"))
     (tmp_path / "ml/models/fraud_model_meta.json").write_text(
-        json.dumps({"features": FEATURE_COLUMNS, "threshold": 0.5}), encoding="utf-8"
+        json.dumps({
+            "features": _PS2_FEATURE_COLUMNS, "numeric_features": _PS2_NUMERIC_FEATURES,
+            "categorical_features": _PS2_CATEGORIES, "threshold": 0.5, "calibration": None,
+        }),
+        encoding="utf-8",
     )
     return FraudScorer(root=tmp_path)
 
@@ -137,11 +154,13 @@ def test_behavioral_and_transaction_produce_independent_cases(cert_scorer, tmp_p
     )).json()
     assert behavioral["alerted"] is True
 
-    txn_features = {feature: 0.0 for feature in FEATURE_COLUMNS}
-    txn_features.update({"type_TRANSFER": 1.0, "error_balance_orig": 9.0, "is_transfer_then_cashout": 1.0})
     transaction = client.post(
         "/ingest/transaction", headers={"X-Ingestion-API-Key": KEY},
-        json={"type": "TRANSFER", "entity_id": "E027", "event_time": (T0 + timedelta(minutes=45)).isoformat(), "features": txn_features},
+        json={
+            "purchase_value": 120.0, "age": 33, "entity_id": "E027",
+            "purchase_time": (T0 + timedelta(minutes=45)).isoformat(),
+            "signup_time": T0.isoformat(),
+        },
     ).json()
     assert transaction["scored"] is True
 

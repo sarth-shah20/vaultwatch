@@ -24,14 +24,12 @@ ml/models/*.pt
 ml/models/*.h5
 ml/models/*.ubj
 ml/models/*.json
-# Exception: the trained fraud model artifacts are committed directly for team
-# handoff (they are small and skip retraining). Any other *.json under
-# ml/models/ stays ignored; regeneration via ml/models/train_fraud_model.py
-# remains available if fresh weights are ever wanted.
+# Exception: the trained fraud model artifact is committed directly for team
+# handoff (small, skips retraining). Any other *.json under ml/models/ stays
+# ignored; regeneration via ml/models/train_fraud_model.py remains available
+# if fresh weights are ever wanted.
 !ml/models/fraud_model.json
 !ml/models/fraud_model_meta.json
-!ml/models/fraud_model_hardened.json
-!ml/models/fraud_model_hardened_meta.json
 
 # OS / editor
 .DS_Store
